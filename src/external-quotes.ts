@@ -4,28 +4,50 @@ export type QuotedNote = { start: number; note: string; quote: string };
 
 const quoted = /^[ \t]*>[ \t]?/;
 const callout = /^\[![\w-]+(?:\|[^\]]*)?\][+-]?\s*/i;
+const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 // Obsidian has already parsed the links. The Markdown here supplies the enclosing
 // quote and its commentary, not the link syntax or PDF destination.
-export function quotedNote(lines: string[], ref: ReferenceCache, references: ReferenceCache[]): QuotedNote | undefined {
-  const at = ref.position.start.line;
+export function quoteReader(lines: string[], references: ReferenceCache[]): (line: number) => QuotedNote | undefined {
+  const linksByLine = new Map<number, ReferenceCache[]>();
+  for (const ref of references) {
+    const line = ref.position.start.line;
+    const links = linksByLine.get(line) ?? [];
+    links.push(ref);
+    linksByLine.set(line, links);
+  }
+  const stripLinks = (line: number) => (linksByLine.get(line) ?? [])
+    .reduce((text, link) => text.replace(link.original, ""), lines[line] ?? "");
+  const results = new Map<number, QuotedNote | undefined>();
+  return (line) => {
+    if (!results.has(line)) results.set(line, quotedNote(lines, line, stripLinks));
+    return results.get(line);
+  };
+}
+
+function quotedNote(lines: string[], at: number, stripLinks: (line: number) => string): QuotedNote | undefined {
   let first = at;
   let last = at;
   if (quoted.test(lines[at] ?? "")) {
     while (first > 0 && quoted.test(lines[first - 1])) first--;
     while (last + 1 < lines.length && quoted.test(lines[last + 1])) last++;
-    // Adjacent callouts can share a physical quote block.
-    for (let i = first; i <= at; i++) {
-      if (callout.test(lines[i].replace(quoted, ""))) first = i;
-    }
-    for (let i = at + 1; i <= last; i++) {
-      if (callout.test(lines[i].replace(quoted, ""))) { last = i - 1; break; }
+    // Adjacent callouts can share a quote block. A callout inside a code fence is literal text.
+    let delimiter: string | undefined;
+    for (let i = first; i <= last; i++) {
+      const content = lines[i].replace(quoted, "");
+      const match = fence.exec(content);
+      if (delimiter) {
+        if (match && match[1][0] === delimiter[0] && match[1].length >= delimiter.length && !match[2].trim()) delimiter = undefined;
+      } else if (match) {
+        delimiter = match[1];
+      } else if (callout.test(content)) {
+        if (i > at) { last = i - 1; break; }
+        first = i;
+      }
     }
   } else {
     // Copy as quote puts the citation alone below the Markdown blockquote.
-    const sourceLine = references.filter((item) => item.position.start.line === at)
-      .reduce((line, item) => line.replace(item.original, ""), lines[at] ?? "");
-    if (!/^[\s·,;()]*$/.test(sourceLine)) return;
+    if (!/^[\s·,;()]*$/.test(stripLinks(at))) return;
     first--;
     if (first >= 0 && !lines[first].trim()) first--;
     if (first < 0 || !quoted.test(lines[first])) return;
@@ -33,11 +55,8 @@ export function quotedNote(lines: string[], ref: ReferenceCache, references: Ref
     while (first > 0 && quoted.test(lines[first - 1])) first--;
   }
 
-  const body = lines.slice(first, last + 1).map((line, index) => {
-    let text = line.replace(quoted, "");
-    for (const item of references) {
-      if (item.position.start.line === first + index) text = text.replace(item.original, "");
-    }
+  const body = lines.slice(first, last + 1).map((_line, index) => {
+    const text = stripLinks(first + index).replace(quoted, "");
     return /^\s*[·,;()]*\s*$/.test(text) ? "" : text;
   });
   const isCallout = callout.test(body[0]);

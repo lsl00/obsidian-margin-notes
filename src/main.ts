@@ -1,9 +1,9 @@
 import { tr } from "./locale";
 import { FileView, Notice, Plugin, TFile, WorkspaceLeaf } from "obsidian";
-import { Backlink, Backlinks, referencedNotes, sourcesForMark } from "./citations";
+import { Backlink, Backlinks, DisplayNote, referencedNotes, sourcesForMark, type CitationSource } from "./citations";
 import { annotatedPdf, downloadPdf } from "./export";
 import { Mark, Notes, SavedMark } from "./notes";
-import { installPdfLinkRouting, openPdfLinkInLeaf } from "./pdf-links";
+import { installPdfLinkRouting } from "./pdf-links";
 import { installRectanglePreviews } from "./rectangle-preview";
 import { annotationFolderPath, AnnotationSettings, defaultAnnotationFolder, MarginLayout, Preferences, readMarkStyles } from "./settings";
 import { chooseExternalNotes, Editor, Sidebar, sidebarType } from "./ui";
@@ -19,6 +19,8 @@ export default class PdfMarginNotes extends Plugin {
   private preferences: Preferences = { annotationFolder: defaultAnnotationFolder, showMargin: true, marginLayout: "both", showExternalNotes: false };
   private settingsWrite = Promise.resolve();
   private refreshFrame = 0;
+  private jumpRequest = 0;
+  private unloaded = false;
 
   async onload(): Promise<void> {
     const previous = await this.loadData();
@@ -69,10 +71,13 @@ export default class PdfMarginNotes extends Plugin {
     this.registerEvent(workspace.on("layout-change", this.scheduleRefresh));
     this.registerEvent(workspace.on("file-open", this.scheduleRefresh));
     this.registerEvent(workspace.on("active-leaf-change", (leaf) => {
-      if (leaf?.view.getViewType() === "pdf") this.currentLeaf = leaf;
-      this.scheduleRefresh();
+      if (leaf?.view.getViewType() === "pdf" && this.currentLeaf !== leaf) {
+        this.currentLeaf = leaf;
+        this.scheduleRefresh();
+      }
     }));
     workspace.onLayoutReady(() => {
+      if (this.unloaded) return;
       if (workspace.activeLeaf?.view.getViewType() === "pdf") this.currentLeaf = workspace.activeLeaf;
       this.scheduleRefresh();
       for (const file of vault.getMarkdownFiles()) this.backlinks.update(file, metadata.getFileCache(file));
@@ -109,6 +114,8 @@ export default class PdfMarginNotes extends Plugin {
   }
 
   onunload(): void {
+    this.unloaded = true;
+    this.jumpRequest++;
     this.editor?.close();
     window.cancelAnimationFrame(this.refreshFrame);
     for (const reader of this.readers.values()) reader.close();
@@ -130,15 +137,16 @@ export default class PdfMarginNotes extends Plugin {
   }
 
   private scheduleRefresh = (): void => {
-    if (!this.refreshFrame) this.refreshFrame = window.requestAnimationFrame(this.refresh);
+    if (!this.unloaded && !this.refreshFrame) this.refreshFrame = window.requestAnimationFrame(this.refresh);
   };
 
   private refresh = (): void => {
     this.refreshFrame = 0;
     const { workspace } = this.app;
     const leaves = new Set(workspace.getLeavesOfType("pdf").filter((leaf) => this.fileOf(leaf)));
+    const documents = new Map<TFile, { marks: SavedMark[]; backlinks: Backlink[] }>();
     for (const [leaf, reader] of this.readers) {
-      if (leaves.has(leaf)) continue;
+      if (leaves.has(leaf) && reader.isAttached()) continue;
       reader.close();
       this.readers.delete(leaf);
     }
@@ -173,15 +181,21 @@ export default class PdfMarginNotes extends Plugin {
         });
         this.readers.set(leaf, reader);
       }
-      const marks = this.notes.forPdf(file.path);
-      reader.setData(file.path, marks, this.backlinks.forPdf(file, marks), this.selected, this.preferences);
+      let data = documents.get(file);
+      if (!data) {
+        const marks = this.notes.forPdf(file.path);
+        data = { marks, backlinks: this.backlinks.forPdf(file, marks) };
+        documents.set(file, data);
+      }
+      reader.setData(file.path, data.marks, data.backlinks, this.selected, this.preferences);
     }
     if (!this.currentLeaf || !leaves.has(this.currentLeaf)) {
       this.currentLeaf = leaves.values().next().value;
     }
-    const file = this.fileOf(this.currentLeaf);
-    const marks = file ? this.notes.forPdf(file.path) : [];
-    const backlinks = file ? this.backlinks.forPdf(file, marks) : [];
+    const pdfLeaf = this.currentLeaf;
+    const file = this.fileOf(pdfLeaf);
+    const reader = pdfLeaf && this.readers.get(pdfLeaf);
+    const { marks, backlinks } = (file && documents.get(file)) || { marks: [], backlinks: [] };
     const citations = this.preferences.showExternalNotes ? referencedNotes(backlinks) : [];
     const displayed = [...marks, ...citations].sort((a, b) => a.areas[0].page - b.areas[0].page);
     for (const leaf of workspace.getLeavesOfType(sidebarType)) {
@@ -190,20 +204,11 @@ export default class PdfMarginNotes extends Plugin {
         title: file?.basename ?? "",
         marks: displayed,
         selected: this.selected,
-        sources: (mark) => sourcesForMark(mark, backlinks),
+        sources: (mark) => sourcesForMark(mark, backlinks, (link) => reader?.citationRects(link) ?? []),
         openReference: (reference) => void this.openBacklink(reference).catch(this.report),
-        openSource: (note) => void this.openBacklink({ file: note.file, line: note.sourceLine }).catch(this.report),
         jump: (mark) => {
-          if (this.currentLeaf) workspace.setActiveLeaf(this.currentLeaf, { focus: true });
-          this.select(mark);
-          if (!this.currentLeaf) return;
-          const area = mark.areas[0];
-          if ("sourceLine" in mark && area.selection) {
-            const link = mark.pdf + "#page=" + area.page + "&selection=" + area.selection.join(",");
-            void openPdfLinkInLeaf(this.currentLeaf, link, mark.file.path).catch(this.report);
-          } else {
-            this.readers.get(this.currentLeaf)?.jump(mark);
-          }
+          const target = this.fileOf(this.currentLeaf)?.path === mark.pdf ? this.currentLeaf : pdfLeaf;
+          if (target) void this.jumpToAnnotation(target, mark).catch(this.report);
         },
         edit: (mark) => {
           this.select(mark);
@@ -212,6 +217,18 @@ export default class PdfMarginNotes extends Plugin {
       });
     }
   };
+
+  private async jumpToAnnotation(leaf: WorkspaceLeaf, mark: DisplayNote): Promise<void> {
+    const request = ++this.jumpRequest;
+    const workspace = this.app.workspace;
+    await workspace.revealLeaf(leaf);
+    const reader = this.readers.get(leaf);
+    if (request !== this.jumpRequest || !reader || this.fileOf(leaf)?.path !== mark.pdf) return;
+    workspace.setActiveLeaf(leaf, { focus: false });
+    this.currentLeaf = leaf;
+    this.select(mark);
+    reader.jump(mark);
+  }
 
   private setMarginLayout = (marginLayout: MarginLayout): Promise<void> => {
     return this.updatePreferences(() => ({ marginLayout }));
@@ -253,7 +270,7 @@ export default class PdfMarginNotes extends Plugin {
     }
   }
 
-  private async openBacklink({ file, line }: Pick<Backlink, "file" | "line">): Promise<void> {
+  private async openBacklink({ file, line }: CitationSource): Promise<void> {
     const workspace = this.app.workspace;
     const leaf = workspace.getLeavesOfType("markdown").find((item) =>
       item.view instanceof FileView && item.view.file === file,
@@ -279,6 +296,8 @@ export default class PdfMarginNotes extends Plugin {
     const leaf = this.currentLeaf;
     const file = this.fileOf(leaf);
     if (!file || !leaf) return;
+    const doc = leaf.view.containerEl.doc;
+    const modified = file.stat.mtime;
     const local = this.notes.forPdf(file.path);
     const citations = this.preferences.showExternalNotes ? referencedNotes(this.backlinks.forPdf(file, local)) : [];
     let marks: Mark[] = local;
@@ -289,6 +308,7 @@ export default class PdfMarginNotes extends Plugin {
         if (this.fileOf(leaf) !== file) throw new Error(tr("The PDF reader has changed.", "当前 PDF 已切换。"));
         const resolved = await this.readers.get(leaf)?.resolveExternalNotes(citations);
         if (!resolved) throw new Error(tr("The PDF reader has closed.", "PDF 阅读器已关闭。"));
+        if (this.fileOf(leaf) !== file) throw new Error(tr("The PDF reader has changed.", "当前 PDF 已切换。"));
         marks = [...marks, ...resolved.marks];
         if (resolved.skipped) new Notice(tr(
           resolved.skipped + " citation locations could not be resolved.",
@@ -300,7 +320,9 @@ export default class PdfMarginNotes extends Plugin {
       new Notice(tr("This PDF has no annotations to export.", "此 PDF 没有可导出的标注。"));
       return;
     }
-    const bytes = await annotatedPdf(await this.app.vault.readBinary(file), marks);
-    downloadPdf(leaf.view.containerEl.doc, file.basename + ".annotated.pdf", bytes);
+    const data = await this.app.vault.readBinary(file);
+    if (file.stat.mtime !== modified) throw new Error(tr("The PDF changed during export. Try exporting again.", "导出期间 PDF 有变动，请重新导出。"));
+    const bytes = await annotatedPdf(data, marks);
+    if (!this.unloaded && !doc.win.closed) downloadPdf(doc, file.basename + ".annotated.pdf", bytes);
   }
 }

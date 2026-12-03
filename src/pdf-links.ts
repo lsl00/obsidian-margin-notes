@@ -17,7 +17,7 @@ export function installPdfLinkRouting(app: App): () => void {
     const source = workspace.activeLeaf;
     const { path, subpath } = parseLinktext(linktext);
     if (enabled && Platform.isDesktopApp && !newLeaf && source?.getViewState().type === "markdown"
-      && /\.pdf$/i.test(path) && /^#page=\d+(?:&|$)/.test(subpath)) {
+      && path && /^#page=\d+(?:&|$)/.test(subpath)) {
       const file = app.metadataCache.getFirstLinkpathDest(path, sourcePath);
       if (file?.extension.toLowerCase() === "pdf") {
         const others = workspace.getLeavesOfType("pdf").filter((leaf) =>

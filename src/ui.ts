@@ -1,6 +1,6 @@
 import { tr } from "./locale";
 import { App, Component, ItemView, MarkdownRenderer, Modal, Notice, Setting, WorkspaceLeaf } from "obsidian";
-import { Backlink, citationMenu, colors, copyText, DisplayNote, ExternalNote, rectangleLinkButton, renderReferenceList } from "./citations";
+import { citationMenu, colors, copyText, DisplayNote, rectangleLinkButton, renderReferenceList, sourceNoteButton, type CitationSource } from "./citations";
 import { annotationLabel, defaultTextLineWidths, isTextStyle, textStyles } from "./markup";
 import { blockLink, defaultBorderWidth, isBorderWidth, Mark, SavedMark } from "./notes";
 import { iconButton } from "./controls";
@@ -158,6 +158,7 @@ export class Sidebar extends ItemView {
   private rendering?: Component;
   private query = "";
   private expandedSources = new Set<string>();
+  private renderedContent?: string;
 
   constructor(leaf: WorkspaceLeaf, private refresh: () => void) {
     super(leaf);
@@ -171,6 +172,8 @@ export class Sidebar extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.renderedContent = undefined;
+    this.expandedSources.clear();
     this.clear();
   }
 
@@ -184,13 +187,27 @@ export class Sidebar extends ItemView {
     title: string;
     marks: DisplayNote[];
     selected?: string;
-    sources: (mark: SavedMark) => Backlink[];
-    openReference: (reference: Backlink) => void;
-    openSource: (note: ExternalNote) => void;
+    sources: (mark: SavedMark) => CitationSource[];
+    openReference: (reference: CitationSource) => void;
     jump: (mark: DisplayNote) => void;
     edit: (mark: SavedMark) => void;
   }): void {
     const { contentEl } = this;
+    const rows = options.marks.map((mark) => ({
+      mark,
+      sources: "sourceLine" in mark ? [] : options.sources(mark),
+    }));
+    const content = JSON.stringify([options.title, rows.map(({ mark, sources }) => {
+      const { file, ...data } = mark;
+      return [file.path, data, sources.map(({ file, line, excerpt }) => [file.path, line, excerpt])];
+    })]);
+    if (this.renderedContent === content) {
+      for (const card of contentEl.querySelectorAll<HTMLElement>(".pmn-sidebar-note")) {
+        card.toggleClass("is-selected", card.dataset.pmnNoteId === options.selected);
+      }
+      return;
+    }
+    this.renderedContent = content;
     const previousSearch = contentEl.querySelector<HTMLInputElement>(".pmn-sidebar-search input");
     const restoreFocus = previousSearch !== null && contentEl.doc.activeElement === previousSearch;
     const cursor = previousSearch?.selectionStart ?? this.query.length;
@@ -223,7 +240,7 @@ export class Sidebar extends ItemView {
     let currentPage = 0;
     let group: HTMLElement = list;
     let pageTitle = "";
-    for (const mark of options.marks) {
+    for (const { mark, sources } of rows) {
       const page = mark.areas[0].page;
       if (page !== currentPage) {
         pageTitle = tr("Page " + page, "第 " + page + " 页");
@@ -232,15 +249,22 @@ export class Sidebar extends ItemView {
         currentPage = page;
       }
 
-      const card = group.createDiv("pmn-sidebar-note");
+      const card = group.createDiv({ cls: "pmn-sidebar-note", attr: { "data-pmn-note-id": mark.id } });
       card.style.setProperty("--pmn-color", mark.color);
       card.toggleClass("is-selected", mark.id === options.selected);
       const row = card.createDiv("pmn-sidebar-row");
       const link = row.createEl("button", { cls: "pmn-jump", text: "sourceLine" in mark ? mark.file.basename : annotationLabel(mark.kind) });
       link.addEventListener("click", () => options.jump(mark));
+      card.addEventListener("click", (event) => {
+        const target = event.target as Element;
+        if (target.closest("a, button, input, iframe, .pmn-reference-list, [contenteditable]")) return;
+        const selection = card.win.getSelection();
+        if (selection && !selection.isCollapsed && selection.containsNode(card, true)) return;
+        options.jump(mark);
+      });
       const actions = row.createDiv("pmn-sidebar-actions");
       if ("sourceLine" in mark) {
-        iconButton(actions, "external-link", tr("Open source note", "打开引用笔记"), () => options.openSource(mark));
+        sourceNoteButton(actions, mark, options.openReference);
       } else {
         iconButton(actions, "link", tr("Copy annotation block link", "复制批注块链接"), () =>
           copyText(actions, blockLink(mark), tr("Annotation link copied", "已复制批注链接")),
@@ -261,16 +285,14 @@ export class Sidebar extends ItemView {
         const quote = card.createEl("button", { cls: "pmn-sidebar-quote", text: mark.quote, attr: { title: mark.quote } });
         quote.addEventListener("click", () => options.jump(mark));
       }
-      if (!("sourceLine" in mark)) {
-        const sources = options.sources(mark);
-        if (sources.length) {
-          const details = renderReferenceList(card, sources, options.openReference);
-          details.open = this.expandedSources.has(mark.id);
-          details.addEventListener("toggle", () => {
-            if (details.open) this.expandedSources.add(mark.id);
-            else this.expandedSources.delete(mark.id);
-          });
-        }
+      if (sources.length) {
+        const details = renderReferenceList(card, sources, options.openReference);
+        details.open = this.expandedSources.has(mark.id);
+        details.addEventListener("toggle", () => {
+          if (!details.isConnected) return;
+          if (details.open) this.expandedSources.add(mark.id);
+          else this.expandedSources.delete(mark.id);
+        });
       }
     }
     const noResults = contentEl.createEl("p", { cls: "pmn-empty", text: tr("No matching annotations.", "没有匹配的批注。") });
@@ -290,7 +312,7 @@ export class Sidebar extends ItemView {
     });
     filter();
     if (restoreFocus) {
-      search.focus();
+      search.focus({ preventScroll: true });
       search.setSelectionRange(cursor, cursor);
     }
     contentEl.scrollTop = scroll;

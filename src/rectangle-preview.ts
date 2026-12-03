@@ -76,8 +76,12 @@ export function installRectanglePreviews(plugin: Plugin, notes: Notes): void {
   plugin.registerMarkdownPostProcessor((element, context) => {
     for (const link of element.querySelectorAll("a.internal-link")) sourcePaths.set(link, context.sourcePath);
   });
+  const windows = new Map<Window, () => void>();
   const attach = (win: Window) => {
+    if (windows.has(win)) return;
     const doc = win.document;
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
     let anchor: HTMLElement | undefined;
     let element: HTMLElement | undefined;
     let pending: AbortController | undefined;
@@ -102,14 +106,15 @@ export function installRectanglePreviews(plugin: Plugin, notes: Notes): void {
       if (!linktext?.includes("#")) return;
       const { path, subpath } = parseLinktext(linktext);
       const block = /^#\^(anno-[\da-f-]+)$/i.exec(subpath);
-      const direct = /\.pdf$/i.test(path) ? pdfCitationTarget(subpath) : undefined;
+      const direct = pdfCitationTarget(subpath);
       if (!block && !direct?.rects?.[0]) return;
       const source = sourcePaths.get(link) ?? markdown?.file?.path;
       if (!source) return;
       const destination = path ? app.metadataCache.getFirstLinkpathDest(path, source) : app.vault.getFileByPath(source);
       if (!destination) return;
       const mark = block ? notes.findBlock(destination, block[1]) : undefined;
-      const area = mark?.kind === "rectangle" ? mark.areas[0] : direct;
+      const area = mark?.kind === "rectangle" ? mark.areas[0]
+        : destination.extension.toLowerCase() === "pdf" ? direct : undefined;
       const rect = area?.rects?.[0];
       const pdf = mark ? app.vault.getFileByPath(mark.pdf) : destination;
       if (!pdf || !area || !rect) return;
@@ -138,19 +143,25 @@ export function installRectanglePreviews(plugin: Plugin, notes: Notes): void {
         }).catch(() => { if (!controller.signal.aborted) clear(); });
       }, 350);
     };
-    plugin.registerDomEvent(doc, "pointerover", enter);
-    plugin.registerDomEvent(doc, "focusin", enter);
+    doc.addEventListener("pointerover", enter, options);
+    doc.addEventListener("focusin", enter, options);
     const leave = (event: FocusEvent | PointerEvent) => {
       if (anchor?.contains(event.target as Node) && !anchor.contains(event.relatedTarget as Node | null)) clear();
     };
-    plugin.registerDomEvent(doc, "pointerout", leave);
-    plugin.registerDomEvent(doc, "focusout", leave);
-    plugin.registerDomEvent(doc, "scroll", clear, true);
-    plugin.registerDomEvent(win, "resize", clear);
-    plugin.registerDomEvent(doc, "keydown", (event) => { if (event.key === "Escape") clear(); });
-    plugin.registerDomEvent(win, "unload", clear);
-    plugin.register(clear);
+    doc.addEventListener("pointerout", leave, options);
+    doc.addEventListener("focusout", leave, options);
+    doc.addEventListener("scroll", clear, { ...options, capture: true });
+    win.addEventListener("resize", clear, options);
+    doc.addEventListener("keydown", (event) => { if (event.key === "Escape") clear(); }, options);
+    windows.set(win, () => {
+      clear();
+      listeners.abort();
+      windows.delete(win);
+    });
   };
   attach(window);
+  app.workspace.iterateAllLeaves((leaf) => attach(leaf.view.containerEl.win));
   plugin.registerEvent(app.workspace.on("window-open", (_workspaceWindow, win) => attach(win)));
+  plugin.registerEvent(app.workspace.on("window-close", (_workspaceWindow, win) => windows.get(win)?.()));
+  plugin.register(() => { for (const close of windows.values()) close(); });
 }

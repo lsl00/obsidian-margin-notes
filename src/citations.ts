@@ -1,6 +1,6 @@
 import { App, CachedMetadata, Menu, Notice, parseLinktext, ReferenceCache, TFile } from "obsidian";
 import { iconButton } from "./controls";
-import { quotedNote, QuotedNote } from "./external-quotes";
+import { quoteReader, type QuotedNote } from "./external-quotes";
 import { tr } from "./locale";
 import { Area, isRect, isTextSelection, Mark, Rect, SavedMark, TextSelection } from "./notes";
 
@@ -27,19 +27,43 @@ type Target = { page: number; selection?: TextSelection; rects?: Rect[]; color?:
 type Link = { path: string; line: number; target: Target | string; quoted?: QuotedNote; excerpt?: string; managed?: boolean };
 export type ExternalNote = Mark & { id: string; file: TFile; sourceLine: number };
 export type DisplayNote = SavedMark | ExternalNote;
-export type Backlink = Target & { file: TFile; line: number; color: string; external?: ExternalNote; markId?: string; excerpt?: string; managed?: boolean };
+export type CitationSource = { file: TFile; line: number; excerpt?: string };
+export type Backlink = Target & CitationSource & { color: string; external?: ExternalNote; markId?: string; managed?: boolean };
 
-export function sourcesForMark(mark: SavedMark, links: Backlink[]): Backlink[] {
+export function externalSource({ file, sourceLine }: ExternalNote): CitationSource {
+  return { file, line: sourceLine };
+}
+
+function textSelectionsOverlap([a, b, c, d]: TextSelection, [e, f, g, h]: TextSelection): boolean {
+  return (a < g || (a === g && b < h)) && (e < c || (e === c && f < d));
+}
+
+function sameRect(a: Rect, b: Rect): boolean {
+  return a.every((part, index) => Math.abs(part - b[index]) < 0.01);
+}
+
+function sameTextLine(a: Rect, b: Rect): boolean {
+  // Compare the shorter dimension as well to avoid matching an adjacent line.
+  const width = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+  const height = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+  if (width <= 0 || height <= 0) return false;
+  const smaller = Math.min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]));
+  return width * height >= smaller / 2;
+}
+
+export function sourcesForMark(mark: SavedMark, links: Backlink[], resolveRects?: (link: Backlink) => Rect[]): Backlink[] {
   const sources = new Map<string, Backlink>();
   for (const link of links) {
     if (link.managed || link.file === mark.file) continue;
-    if (link.markId === mark.id || (!link.markId && mark.areas.some((area) =>
-      area.page === link.page && (
-        (link.selection && area.selection?.every((part, index) => part === link.selection![index]))
-        || link.rects?.some((rect) => area.rects.some((candidate) =>
-          candidate.every((part, index) => Math.abs(part - rect[index]) < 0.01)))
-      ),
-    ))) sources.set(link.file.path + ":" + link.line, link);
+    const matches = link.markId ? link.markId === mark.id : mark.areas.some((area) => {
+      if (area.page !== link.page) return false;
+      if (mark.kind !== "rectangle" && link.selection) {
+        if (area.selection) return textSelectionsOverlap(area.selection, link.selection);
+        return resolveRects?.(link).some((rect) => area.rects.some((candidate) => sameTextLine(candidate, rect)));
+      }
+      return link.rects?.some((rect) => area.rects.some((candidate) => sameRect(candidate, rect)));
+    });
+    if (matches) sources.set(link.file.path + ":" + link.line, link);
   }
   return [...sources.values()].sort((a, b) => a.file.path.localeCompare(b.file.path) || a.line - b.line);
 }
@@ -59,14 +83,15 @@ function parseReference(ref: ReferenceCache): Link | undefined {
   if (!path || !subpath) return;
   const line = ref.position.start.line;
   if (/^#\^anno-[\da-f-]+$/i.test(subpath)) return { path, line, target: subpath.slice(2) };
-  if (!/\.pdf$/i.test(path)) return;
   const target = pdfCitationTarget(subpath);
   if (target) return { path, line, target };
 }
 
 export function pdfCitationTarget(subpath: string): Target | undefined {
   const params = new URLSearchParams(subpath.slice(1));
-  const page = Number(params.get("page"));
+  const pageText = params.get("page");
+  if (!pageText || !/^\d+$/.test(pageText)) return;
+  const page = Number(pageText);
   if (!Number.isSafeInteger(page) || page < 1) return;
   const selection = numbers(params.get("selection"));
   const rect = numbers(params.get("rect"));
@@ -89,12 +114,14 @@ export class Backlinks {
         const link = parseReference(ref);
         return link ? [{ ref, link }] : [];
       });
-    const external = data !== undefined && cache?.frontmatter?.["pdf-margin-notes"] !== 2;
-    const lines = external ? data.split(/\r?\n/) : undefined;
-    const citations = parsed.filter(({ link }) => typeof link.target !== "string").map(({ ref }) => ref);
-    for (const { ref, link } of parsed) {
-      link.managed = !external && cache?.frontmatter?.["pdf-margin-notes"] === 2;
-      if (lines && typeof link.target !== "string") link.quoted = quotedNote(lines, ref, citations);
+    const managed = cache?.frontmatter?.["pdf-margin-notes"] === 2;
+    const lines = !managed ? data?.split(/\r?\n/) : undefined;
+    const readQuote = lines
+      ? quoteReader(lines, parsed.filter(({ link }) => typeof link.target !== "string").map(({ ref }) => ref))
+      : undefined;
+    for (const { link } of parsed) {
+      link.managed = managed;
+      if (typeof link.target !== "string") link.quoted = readQuote?.(link.line);
       if (lines) {
         link.excerpt = (link.quoted?.note || lines.slice(Math.max(0, link.line - 1), link.line + 2).join(" "))
           .replace(/!?\[\[([^|\]]+)(?:\|([^\]]+))?\]\]/g, (_link, path: string, alias?: string) => alias ?? path.split("#")[0])
@@ -104,7 +131,7 @@ export class Backlinks {
     }
     if (!links.length) return this.references.delete(file);
     this.references.set(file, links);
-    if (data === undefined && cache?.frontmatter?.["pdf-margin-notes"] !== 2) {
+    if (data === undefined && !managed) {
       void this.app.vault.cachedRead(file).then((raw) => {
         if (this.references.get(file) === links && this.update(file, cache, raw)) this.changed();
       }).catch((error: unknown) => console.warn("PDF Margin Notes could not read a citation note", error));
@@ -196,7 +223,20 @@ export function rectangleLinkButton(parent: HTMLElement, mark: Mark, getColor = 
   );
 }
 
-export function renderReferenceList(parent: HTMLElement, sources: Backlink[], open: (source: Backlink) => void): HTMLDetailsElement {
+export function sourceNoteButton(parent: HTMLElement, note: ExternalNote,
+  open: (source: CitationSource) => void, showName = false,
+): void {
+  const title = tr("Open source note", "打开引用笔记") + " · " + note.file.path;
+  const button = iconButton(parent, "external-link", title, () => open(externalSource(note)));
+  if (showName) {
+    button.addClass("pmn-source-note");
+    button.createSpan({ text: note.file.basename });
+  }
+}
+
+export function renderReferenceList(parent: HTMLElement, sources: CitationSource[],
+  open: (source: CitationSource) => void,
+): HTMLDetailsElement {
   const details = parent.createEl("details", { cls: "pmn-reference-list" });
   details.createEl("summary", { text: tr("Cited by " + sources.length, "引用来源（" + sources.length + "）") });
   for (const source of sources) {
