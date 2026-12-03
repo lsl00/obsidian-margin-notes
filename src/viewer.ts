@@ -6,6 +6,7 @@ import { MarginAnchor, renderPageCards } from "./margin-cards";
 import { textMarkBounds, textStyles, TextStyle } from "./markup";
 import { NotePreview } from "./note-preview";
 import { Area, defaultBorderWidth, isTextSelection, Mark, Rect, SavedMark, TextSelection } from "./notes";
+import { marginLayoutOptions, type MarginLayout, type Preferences } from "./settings";
 
 type Viewport = {
   width: number;
@@ -176,6 +177,7 @@ export class Reader {
   private selectedId?: string;
   private drawing = false;
   private showMargin = true;
+  private marginLayout: MarginLayout = "both";
   private horizontalScroll = 0;
   private marginRendering = new Component();
   private expandedMargin: { key?: string } = {};
@@ -191,6 +193,7 @@ export class Reader {
       openBacklink: (backlink: Backlink) => void;
       sidebar: () => void;
       toggleMargin: () => void;
+      setMarginLayout: (layout: MarginLayout) => void;
       toggleExternalNotes: () => void;
       export: () => void;
       activate: () => void;
@@ -249,7 +252,9 @@ export class Reader {
     return node.nodeType === 1 && !!(node as Element).closest(".pmn-layer, .pmn-toolbar");
   }
 
-  setData(filePath: string, marks: SavedMark[], backlinks: Backlink[], selectedId: string | undefined, showMargin: boolean, showExternalNotes: boolean): void {
+  setData(filePath: string, marks: SavedMark[], backlinks: Backlink[], selectedId: string | undefined,
+    { showMargin, marginLayout, showExternalNotes }: Preferences,
+  ): void {
     if (this.filePath !== filePath) {
       this.expandedMargin.key = undefined;
       this.notePreview.clear();
@@ -261,6 +266,7 @@ export class Reader {
     this.backlinks = backlinks;
     this.selectedId = selectedId;
     this.showMargin = showMargin;
+    this.marginLayout = marginLayout;
     this.showExternalNotes = showExternalNotes;
     this.schedule();
   }
@@ -272,6 +278,7 @@ export class Reader {
   private bindViewer(viewer?: Viewer): void {
     if (this.viewer === viewer) return;
     if (this.viewer) {
+      this.viewer.container.removeAttribute("data-pmn-margin-side");
       this.resize.unobserve(this.viewer.container);
       for (const name of this.events) this.viewer.eventBus.off(name, this.schedule);
     }
@@ -294,6 +301,17 @@ export class Reader {
     highlight.addEventListener("pointerdown", (event) => event.preventDefault());
     this.rectangleButton = iconButton(this.toolbar, "square-dashed", tr("Draw a PDF rectangle", "绘制 PDF 矩形"), () => this.toggleRectangle());
     this.rectangleButton.setAttribute("aria-pressed", String(this.drawing));
+    const layoutButton = iconButton(this.toolbar, "columns-2", tr("Page margin layout", "页边笔记布局"), () => {
+      const menu = new Menu();
+      const labels = marginLayoutOptions();
+      for (const layout of ["both", "left", "right"] as const) {
+        menu.addItem((item) => item.setTitle(labels[layout]).setChecked(layout === this.marginLayout)
+          .onClick(() => this.callbacks.setMarginLayout(layout)));
+      }
+      const bounds = layoutButton.getBoundingClientRect();
+      menu.showAtPosition({ x: bounds.left, y: bounds.bottom }, layoutButton.doc);
+    });
+    layoutButton.setAttribute("aria-haspopup", "menu");
     this.marginButton = iconButton(this.toolbar, "panels-right-bottom", tr("Show notes in the page margin", "显示页边笔记"), this.callbacks.toggleMargin);
     this.externalNotesButton = iconButton(this.toolbar, "quote", tr("Show notes from Markdown citations", "显示 Markdown 引用笔记"), this.callbacks.toggleExternalNotes);
     iconButton(this.toolbar, "download", tr("Export annotated PDF", "导出带标注的 PDF"), this.callbacks.export);
@@ -304,6 +322,13 @@ export class Reader {
     this.frame = 0;
     this.bindViewer(getViewer(this.leaf));
     if (!this.viewer) return;
+    const container = this.viewer.container;
+    const side = this.showMargin && this.marginLayout !== "both" ? this.marginLayout : undefined;
+    if (side) {
+      if (container.dataset.pmnMarginSide !== side) container.dataset.pmnMarginSide = side;
+    } else {
+      container.removeAttribute("data-pmn-margin-side");
+    }
     this.setupToolbar();
     this.marginButton?.setAttribute("aria-pressed", String(this.showMargin));
     this.externalNotesButton?.setAttribute("aria-pressed", String(this.showExternalNotes));
@@ -329,7 +354,8 @@ export class Reader {
 
     for (const backlink of this.backlinks) entriesFor(backlink.page).backlinks.push(backlink);
     this.hits.clear();
-    const scroller = this.viewer.container.getBoundingClientRect();
+    const scrollerLeft = container.getBoundingClientRect().left + container.clientLeft;
+    const scrollerRight = scrollerLeft + container.clientWidth;
     for (const [number, entries] of byPage) {
       const page = this.viewer.getPageView(number - 1);
       const canvas = page?.div.querySelector(":scope > .canvasWrapper")?.getBoundingClientRect();
@@ -398,7 +424,7 @@ export class Reader {
       if (this.showMargin && cards.length) {
         renderPageCards(layer, cards, {
           app: this.app, component: this.marginRendering, page: number,
-          room: { left: origin.left - scroller.left, right: scroller.right - origin.right },
+          side, room: { left: origin.left - scrollerLeft, right: scrollerRight - origin.right },
           selectedId: this.selectedId, expanded: this.expandedMargin,
           edit: (note) => {
             if ("sourceLine" in note) this.callbacks.openBacklink({

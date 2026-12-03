@@ -3,9 +3,20 @@ import { tr } from "./locale";
 
 export const defaultAnnotationFolder = "PDF Annotations";
 
+export type MarginLayout = "both" | "left" | "right";
+
+export function marginLayoutOptions(): Record<MarginLayout, string> {
+  return {
+    both: tr("Both sides", "双侧"),
+    left: tr("Left only", "仅左侧"),
+    right: tr("Right only", "仅右侧"),
+  };
+}
+
 export type Preferences = {
   annotationFolder: string;
   showMargin: boolean;
+  marginLayout: MarginLayout;
   showExternalNotes: boolean;
 };
 
@@ -24,6 +35,7 @@ export class AnnotationSettings extends PluginSettingTab {
     plugin: Plugin,
     private getFolder: () => string,
     private moveTo: (path: string) => Promise<number>,
+    private marginLayout: { get: () => MarginLayout; set: (value: MarginLayout) => Promise<void> },
     private externalNotes: { get: () => boolean; set: (value: boolean) => Promise<void> },
   ) {
     super(app, plugin);
@@ -32,6 +44,21 @@ export class AnnotationSettings extends PluginSettingTab {
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
+    new Setting(containerEl)
+      .setName(tr("Page margin layout", "页边笔记布局"))
+      .setDesc(tr("Use one side to give notes more room at the current PDF zoom.", "选择单侧布局，可在当前 PDF 缩放比例下给笔记腾出更多空间。"))
+      .addDropdown((dropdown) => dropdown
+        .addOptions(marginLayoutOptions())
+        .setValue(this.marginLayout.get())
+        .onChange(async (value) => {
+          if (value !== "both" && value !== "left" && value !== "right") return;
+          try {
+            await this.marginLayout.set(value);
+          } catch (error) {
+            dropdown.setValue(this.marginLayout.get());
+            new Notice(error instanceof Error ? error.message : String(error));
+          }
+        }));
     new Setting(containerEl)
       .setName(tr("Show notes from Markdown citations", "显示 Markdown 引用笔记"))
       .setDesc(tr("Show notes from quotes and callouts alongside saved PDF annotations.", "在页边和批注列表中显示外部 Markdown 的引用和 Callout 笔记。"))

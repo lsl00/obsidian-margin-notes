@@ -68,6 +68,15 @@
 .pmn-edge.is-left { left: -4px; }
 .pmn-edge.is-right { right: -4px; }
 
+[data-pmn-margin-side="right"] > .pdfViewer:not(.scrollHorizontal, .scrollWrapped) > .page {
+  margin-left: 0;
+  margin-right: auto;
+}
+[data-pmn-margin-side="left"] > .pdfViewer:not(.scrollHorizontal, .scrollWrapped) > .page {
+  margin-left: auto;
+  margin-right: 0;
+}
+
 .pmn-margin {
   inset-block: 0;
 }

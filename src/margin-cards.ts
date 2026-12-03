@@ -12,6 +12,7 @@ type Options = {
   app: App;
   component: Component;
   page: number;
+  side?: Side;
   room: Record<Side, number>;
   selectedId?: string;
   expanded: { key?: string };
@@ -23,9 +24,9 @@ const gap = 8;
 const svgNamespace = "http://www.w3.org/2000/svg";
 
 export function renderPageCards(layer: HTMLElement, notes: MarginAnchor[], options: Options): void {
-  const sides: [Side, Side] = ["left", "right"];
+  const sides: Side[] = options.side ? [options.side] : ["left", "right"];
   const lanes: Lane[] = sides.map((side) => ({
-    side, width: Math.min(284, options.room[side] - 20), items: [], next: 0,
+    side, width: Math.min(options.side ? 360 : 284, options.room[side] - 20), items: [], next: 0,
   })).filter((lane) => lane.width >= 144);
   if (!lanes.length) return;
 

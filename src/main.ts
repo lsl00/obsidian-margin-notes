@@ -4,7 +4,7 @@ import { Backlink, Backlinks, referencedNotes } from "./citations";
 import { annotatedPdf, downloadPdf } from "./export";
 import { Mark, Notes, SavedMark } from "./notes";
 import { installPdfLinkRouting, openPdfLinkInLeaf } from "./pdf-links";
-import { annotationFolderPath, AnnotationSettings, defaultAnnotationFolder, Preferences } from "./settings";
+import { annotationFolderPath, AnnotationSettings, defaultAnnotationFolder, MarginLayout, Preferences } from "./settings";
 import { chooseExternalNotes, Editor, Sidebar, sidebarType } from "./ui";
 import { Reader } from "./viewer";
 
@@ -15,7 +15,7 @@ export default class PdfMarginNotes extends Plugin {
   private currentLeaf?: WorkspaceLeaf;
   private selected?: string;
   private editor?: Editor;
-  private preferences: Preferences = { annotationFolder: defaultAnnotationFolder, showMargin: true, showExternalNotes: false };
+  private preferences: Preferences = { annotationFolder: defaultAnnotationFolder, showMargin: true, marginLayout: "both", showExternalNotes: false };
   private settingsWrite = Promise.resolve();
   private refreshFrame = 0;
 
@@ -24,12 +24,14 @@ export default class PdfMarginNotes extends Plugin {
     this.preferences = {
       annotationFolder: annotationFolderPath(previous?.annotationFolder) ?? defaultAnnotationFolder,
       showMargin: previous?.showMargin !== false,
+      marginLayout: previous?.marginLayout === "left" || previous?.marginLayout === "right" ? previous.marginLayout : "both",
       showExternalNotes: previous?.showExternalNotes === true,
     };
     this.notes = new Notes(this.app, this.preferences.annotationFolder, this.scheduleRefresh);
     this.addSettingTab(new AnnotationSettings(this.app, this,
       () => this.preferences.annotationFolder,
       (folder) => this.notes.moveTo(folder, () => this.updatePreferences(() => ({ annotationFolder: folder }))),
+      { get: () => this.preferences.marginLayout, set: this.setMarginLayout },
       { get: () => this.preferences.showExternalNotes, set: (showExternalNotes) => this.updatePreferences(() => ({ showExternalNotes })) },
     ));
     this.backlinks = new Backlinks(this.app, this.scheduleRefresh);
@@ -152,6 +154,7 @@ export default class PdfMarginNotes extends Plugin {
           },
           activate: () => { this.currentLeaf = leaf; },
           toggleMargin: () => void this.updatePreferences(({ showMargin }) => ({ showMargin: !showMargin })).catch(this.report),
+          setMarginLayout: (layout) => void this.setMarginLayout(layout).catch(this.report),
           toggleExternalNotes: () => void this.updatePreferences(({ showExternalNotes }) => ({ showExternalNotes: !showExternalNotes })).catch(this.report),
           export: () => {
             this.currentLeaf = leaf;
@@ -165,7 +168,7 @@ export default class PdfMarginNotes extends Plugin {
         this.readers.set(leaf, reader);
       }
       const marks = this.notes.forPdf(file.path);
-      reader.setData(file.path, marks, this.backlinks.forPdf(file, marks), this.selected, this.preferences.showMargin, this.preferences.showExternalNotes);
+      reader.setData(file.path, marks, this.backlinks.forPdf(file, marks), this.selected, this.preferences);
     }
     if (!this.currentLeaf || !leaves.has(this.currentLeaf)) {
       this.currentLeaf = leaves.values().next().value;
@@ -199,6 +202,10 @@ export default class PdfMarginNotes extends Plugin {
         },
       });
     }
+  };
+
+  private setMarginLayout = (marginLayout: MarginLayout): Promise<void> => {
+    return this.updatePreferences(() => ({ marginLayout }));
   };
 
   private updatePreferences(change: (current: Preferences) => Partial<Preferences>): Promise<void> {
