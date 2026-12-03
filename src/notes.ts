@@ -1,13 +1,14 @@
 import { App, parseYaml, TFile } from "obsidian";
 import { tr } from "./locale";
+import { annotationLabel, isTextStyle, TextStyle } from "./markup";
 
-export const folder = "PDF Annotations";
 const suffix = ".annotations.md";
 export type Rect = [number, number, number, number];
-export type Area = { page: number; rects: Rect[] };
+export type TextSelection = [startIndex: number, startOffset: number, endIndex: number, endOffset: number];
+export type Area = { page: number; rects: Rect[]; selection?: TextSelection };
 export type Mark = {
   pdf: string;
-  kind: "highlight" | "rectangle";
+  kind: TextStyle | "rectangle";
   areas: Area[];
   color: string;
   border: "solid" | "dashed";
@@ -29,15 +30,21 @@ const frontmatter = /^---\r?\n([\s\S]+?)\r?\n---(?:\r?\n|$)/;
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
-function isRect(value: unknown): value is Rect {
+export function isRect(value: unknown): value is Rect {
   return Array.isArray(value) && value.length === 4 && value.every(Number.isFinite)
     && value[0] < value[2] && value[1] < value[3];
+}
+
+export function isTextSelection(value: unknown): value is TextSelection {
+  return Array.isArray(value) && value.length === 4
+    && value.every((part) => Number.isSafeInteger(part) && part >= 0)
+    && (value[0] < value[2] || (value[0] === value[2] && value[1] < value[3]));
 }
 
 function isArea(value: unknown): value is Area {
   return isObject(value) && typeof value.page === "number" && Number.isSafeInteger(value.page)
     && value.page > 0 && Array.isArray(value.rects) && value.rects.length > 0
-    && value.rects.every(isRect);
+    && value.rects.every(isRect) && (value.selection === undefined || isTextSelection(value.selection));
 }
 
 function documentHeader(raw: string): Header | undefined {
@@ -64,7 +71,7 @@ function decodeMark(metadata: string, pdf: string, note: string): Mark | undefin
   if (!isObject(fields)) return;
 
   const { kind, areas, color, border, quote } = fields;
-  if ((kind !== "highlight" && kind !== "rectangle") || !Array.isArray(areas)
+  if ((!isTextStyle(kind) && kind !== "rectangle") || !Array.isArray(areas)
     || !areas.length || !areas.every(isArea) || typeof color !== "string"
     || !/^#[\da-f]{6}$/i.test(color) || (border !== "solid" && border !== "dashed")
     || typeof quote !== "string") return;
@@ -92,7 +99,7 @@ function sourceProperty(pdf: string): string {
 function caption(mark: Mark, id: string): string {
   const page = mark.areas[0].page;
   const pageText = tr("Page " + page, "第 " + page + " 页");
-  const kind = mark.kind === "rectangle" ? tr("Rectangle", "矩形") : tr("Highlight", "文字高亮");
+  const kind = annotationLabel(mark.kind);
   return "[[" + mark.pdf + "#page=" + page + "|" + pageText + "]] · " + kind + " ^" + id;
 }
 
@@ -115,9 +122,13 @@ function encodeDocument(mark: Mark, id: string): string {
   ].join("\n");
 }
 
-export function isNotePath(path: string): boolean {
-  return path.startsWith(folder + "/") && path.endsWith(suffix)
-    && !path.slice(folder.length + 1).includes("/");
+function prefixFor(folder: string): string {
+  return folder === "/" ? "" : folder + "/";
+}
+
+function isNotePath(path: string, folder: string): boolean {
+  const prefix = prefixFor(folder);
+  return path.startsWith(prefix) && path.endsWith(suffix) && !path.slice(prefix.length).includes("/");
 }
 
 export function blockLink(mark: SavedMark): string {
@@ -143,11 +154,21 @@ export class Notes {
   private reads = new Map<TFile, symbol>();
   private pendingSaves = new Map<TFile, Promise<void>>();
   private ready = Promise.resolve();
+  private writes = new Set<Promise<unknown>>();
+  private moving?: Promise<number>;
+  private destination?: string;
 
-  constructor(private app: App, private changed: () => void) {}
+  constructor(private app: App, private folder: string, private changed: () => void) {}
+
+  managesPath(path: string): boolean {
+    return isNotePath(path, this.folder) || (this.destination !== undefined && isNotePath(path, this.destination));
+  }
 
   load(): Promise<void> {
-    const files = this.app.vault.getMarkdownFiles().filter((file) => isNotePath(file.path));
+    const files = this.app.vault.getMarkdownFiles().filter((file) => isNotePath(file.path, this.folder));
+    for (const file of this.books.keys()) {
+      if (!isNotePath(file.path, this.folder)) this.remove(file);
+    }
     this.ready = Promise.all(files.map((file) => this.read(file))).then(() => {});
     return this.ready;
   }
@@ -161,7 +182,7 @@ export class Notes {
   }
 
   async read(file: TFile): Promise<void> {
-    if (!isNotePath(file.path)) {
+    if (!this.managesPath(file.path)) {
       this.remove(file);
       return;
     }
@@ -194,13 +215,27 @@ export class Notes {
     if (this.books.delete(file)) this.changed();
   }
 
-  async save(mark: Mark, existing?: SavedMark): Promise<string> {
-    if (existing) {
+  save(mark: Mark, existing?: SavedMark): Promise<string> {
+    return this.trackWrite(async () => {
+      if (!existing) return this.saveMark(mark);
       await this.updateBlock(existing, (pdf) => encodeBlock({ ...mark, pdf }, existing.id));
       return existing.id;
-    }
+    });
+  }
 
+  private async trackWrite<T>(action: () => Promise<T>): Promise<T> {
     await this.ready;
+    while (this.moving) await this.moving.catch(() => {});
+    const write = action();
+    this.writes.add(write);
+    try {
+      return await write;
+    } finally {
+      this.writes.delete(write);
+    }
+  }
+
+  private async saveMark(mark: Mark): Promise<string> {
     const vault = this.app.vault;
     const pdf = vault.getFileByPath(mark.pdf);
     if (!pdf) throw new Error(tr("Reopen the PDF before annotating it.", "请重新打开 PDF 后再标注。"));
@@ -226,16 +261,10 @@ export class Notes {
     }
 
     const stem = await filenameStem(pdf);
-    if (!vault.getFolderByPath(folder)) {
-      try {
-        await vault.createFolder(folder);
-      } catch (error) {
-        if (!vault.getFolderByPath(folder)) throw error;
-      }
-    }
+    await this.ensureFolder(this.folder);
     for (let index = 1; ; index++) {
       const label = index === 1 ? stem : stem + "-" + index;
-      const path = folder + "/" + label + suffix;
+      const path = prefixFor(this.folder) + label + suffix;
       const destination = vault.getAbstractFileByPath(path);
       if (destination instanceof TFile) {
         const current = documentHeader(await vault.read(destination));
@@ -273,8 +302,103 @@ export class Notes {
     await this.read(file);
   }
 
-  async delete(mark: SavedMark): Promise<void> {
-    await this.updateBlock(mark, () => "");
+  delete(mark: SavedMark): Promise<void> {
+    return this.trackWrite(() => this.updateBlock(mark, () => ""));
+  }
+
+  async moveTo(folder: string, persist: () => Promise<void>): Promise<number> {
+    if (this.moving) throw new Error(tr("An annotation move is already running.", "正在迁移批注。"));
+    if (folder === this.folder) return 0;
+    const moving = this.migrate(folder, persist);
+    this.moving = moving;
+    try {
+      return await moving;
+    } finally {
+      this.moving = undefined;
+    }
+  }
+
+  private async migrate(folder: string, persist: () => Promise<void>): Promise<number> {
+    const { vault, fileManager } = this.app;
+    await this.ready;
+    await Promise.allSettled(this.writes);
+
+    const moves: Array<{ file: TFile; from: string; to: string }> = [];
+    const destinationPdfs = new Set<TFile>();
+    const files = vault.getMarkdownFiles();
+    for (const file of files) {
+      if (!isNotePath(file.path, folder)) continue;
+      const header = documentHeader(await vault.read(file));
+      const pdf = header && this.resolvePdf(header.source, file);
+      if (pdf) destinationPdfs.add(pdf);
+    }
+    for (const file of files) {
+      if (!isNotePath(file.path, this.folder)) continue;
+      const header = documentHeader(await vault.read(file));
+      if (!header) continue;
+      const to = prefixFor(folder) + file.name;
+      if (vault.getAbstractFileByPath(to)) {
+        throw new Error(tr("The destination already exists. ", "目标路径已存在。") + to);
+      }
+      const pdf = this.resolvePdf(header.source, file);
+      if (pdf && destinationPdfs.has(pdf)) {
+        throw new Error(tr("The destination already has annotations for this PDF. ", "目标目录已包含该 PDF 的批注。") + pdf.path);
+      }
+      moves.push({ file, from: file.path, to });
+    }
+    await this.ensureFolder(folder);
+    this.destination = folder;
+    try {
+      for (const { file, from, to } of moves) {
+        if (file.path !== from || vault.getAbstractFileByPath(to)) {
+          throw new Error(tr("The annotations changed during the move. ", "迁移期间批注文件发生了变化。") + to);
+        }
+        await fileManager.renameFile(file, to);
+      }
+      await persist();
+      this.folder = folder;
+    } catch (error) {
+      const remaining: string[] = [];
+      for (const { file, from, to } of moves.reverse()) {
+        if (file.path !== to) continue;
+        try {
+          if (vault.getAbstractFileByPath(from)) throw new Error(from);
+          await fileManager.renameFile(file, from);
+        } catch {
+          remaining.push(file.path);
+        }
+      }
+      if (remaining.length) {
+        throw new Error(tr(
+          "Some annotation files could not be moved back. ",
+          "部分批注未能移回原目录。文件目前位于 ",
+        ) + remaining.join(", "));
+      }
+      throw error;
+    } finally {
+      this.destination = undefined;
+      for (const file of this.books.keys()) {
+        if (!isNotePath(file.path, this.folder)) this.remove(file);
+      }
+    }
+    await this.load();
+    this.changed();
+    return moves.length;
+  }
+
+  private async ensureFolder(folder: string): Promise<void> {
+    if (folder === "/") return;
+    const vault = this.app.vault;
+    let path = "";
+    for (const part of folder.split("/")) {
+      path = path ? path + "/" + part : part;
+      if (vault.getFolderByPath(path)) continue;
+      try {
+        await vault.createFolder(path);
+      } catch (error) {
+        if (!vault.getFolderByPath(path)) throw error;
+      }
+    }
   }
 
   private async updateBlock(existing: SavedMark, replace: (pdf: string) => string): Promise<void> {

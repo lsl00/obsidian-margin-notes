@@ -1,5 +1,7 @@
 import { tr } from "./locale";
 import { App, Component, ItemView, MarkdownRenderer, Modal, Notice, Setting, WorkspaceLeaf } from "obsidian";
+import { citationMenu, copyText } from "./citations";
+import { annotationLabel, isTextStyle, textStyles } from "./markup";
 import { blockLink, Mark, SavedMark } from "./notes";
 import { iconButton } from "./viewer";
 
@@ -17,19 +19,25 @@ export class Editor extends Modal {
 
   onOpen(): void {
     const { contentEl, mark } = this;
-    this.setTitle(this.deleteMark ? tr("Edit PDF annotation", "编辑 PDF 标注") : mark.kind === "rectangle" ? tr("New PDF rectangle", "新建 PDF 矩形") : tr("New PDF highlight", "新建 PDF 高亮"));
+    this.setTitle(this.deleteMark ? tr("Edit PDF annotation", "编辑 PDF 标注") : tr("New PDF annotation", "新建 PDF 标注"));
     contentEl.addClass("pmn-editor");
     if (mark.quote) contentEl.createEl("blockquote", { text: mark.quote, cls: "pmn-quote" });
     const controls = contentEl.createDiv("pmn-editor-controls");
-    const colorLabel = controls.createEl("label", { text: mark.kind === "rectangle" ? tr("Border color", "边框颜色") : tr("Highlight color", "高亮颜色") });
+    const colorLabel = controls.createEl("label", { text: mark.kind === "rectangle" ? tr("Border color", "边框颜色") : tr("Annotation color", "标注颜色") });
     const color = colorLabel.createEl("input", { attr: { type: "color", value: mark.color } });
     let border: HTMLSelectElement | undefined;
+    let style: HTMLSelectElement | undefined;
     if (mark.kind === "rectangle") {
       const label = controls.createEl("label", { text: tr("Border", "边框样式") });
       border = label.createEl("select", { cls: "dropdown" });
       border.createEl("option", { text: tr("Solid", "实线"), value: "solid" });
       border.createEl("option", { text: tr("Dashed", "虚线"), value: "dashed" });
       border.value = mark.border;
+    } else {
+      const label = controls.createEl("label", { text: tr("Style", "标注样式") });
+      style = label.createEl("select", { cls: "dropdown" });
+      for (const item of textStyles) style.createEl("option", { text: item.label(), value: item.kind });
+      style.value = mark.kind;
     }
 
     const bodyLabel = contentEl.createEl("label", { cls: "pmn-editor-note", text: tr("Note (optional)", "笔记（可留空）") });
@@ -58,7 +66,13 @@ export class Editor extends Modal {
     }
     buttons.addButton((button) => button.setButtonText(tr("Cancel", "取消")).onClick(() => this.close()));
     buttons.addButton((button) => button.setButtonText(tr("Save", "保存")).setCta().onClick(() => commit(() =>
-      this.saveMark({ ...mark, note: note.value, color: color.value, border: border?.value === "dashed" ? "dashed" : "solid" }),
+      this.saveMark({
+        ...mark,
+        kind: isTextStyle(style?.value) ? style.value : mark.kind,
+        note: note.value,
+        color: color.value,
+        border: border?.value === "dashed" ? "dashed" : "solid",
+      }),
     )));
     note.focus();
   }
@@ -86,6 +100,7 @@ class ConfirmDelete extends Modal {
 
 export class Sidebar extends ItemView {
   private rendering?: Component;
+  private query = "";
 
   constructor(leaf: WorkspaceLeaf, private refresh: () => void) {
     super(leaf);
@@ -118,8 +133,12 @@ export class Sidebar extends ItemView {
     edit: (mark: SavedMark) => void;
     export: () => void;
   }): void {
-    this.clear();
     const { contentEl } = this;
+    const previousSearch = contentEl.querySelector<HTMLInputElement>(".pmn-sidebar-search input");
+    const restoreFocus = previousSearch !== null && contentEl.doc.activeElement === previousSearch;
+    const cursor = previousSearch?.selectionStart ?? this.query.length;
+    const scroll = contentEl.scrollTop;
+    this.clear();
     contentEl.addClass("pmn-sidebar");
     if (!options.title) {
       contentEl.createEl("p", { cls: "pmn-empty", text: tr("Open a PDF to see its notes.", "打开 PDF 查看对应的笔记。") });
@@ -127,7 +146,12 @@ export class Sidebar extends ItemView {
     }
 
     const header = contentEl.createDiv("pmn-sidebar-header");
-    header.createEl("h3", { text: options.title, attr: { title: options.title } });
+    const heading = header.createDiv("pmn-sidebar-title");
+    heading.createEl("h3", { text: options.title, attr: { title: options.title } });
+    heading.createDiv({
+      cls: "pmn-sidebar-summary",
+      text: options.marks.length + tr(options.marks.length === 1 ? " annotation" : " annotations", " 条批注"),
+    });
     const actions = header.createDiv("pmn-sidebar-actions");
     const margin = iconButton(actions, "panels-right-bottom", tr("Show notes in the page margin", "显示页边笔记"), options.toggleMargin);
     margin.setAttribute("aria-pressed", String(options.showMargin));
@@ -137,39 +161,69 @@ export class Sidebar extends ItemView {
       return;
     }
 
+    const search = contentEl.createDiv("pmn-sidebar-search search-input-container")
+      .createEl("input", { type: "search", attr: { placeholder: tr("Search annotations", "搜索批注"), "aria-label": tr("Search annotations", "搜索批注") } });
+    search.value = this.query;
     this.rendering = this.addChild(new Component());
     const list = contentEl.createDiv("pmn-sidebar-list");
+    const labels: Array<{ group: HTMLElement; card: HTMLElement; text: string }> = [];
     let currentPage = 0;
+    let group: HTMLElement = list;
+    let pageTitle = "";
     for (const mark of options.marks) {
       const page = mark.areas[0].page;
-      if (page !== currentPage) list.createEl("h4", { text: tr("Page " + page, "第 " + page + " 页") });
-      currentPage = page;
+      if (page !== currentPage) {
+        pageTitle = tr("Page " + page, "第 " + page + " 页");
+        group = list.createEl("section", { cls: "pmn-sidebar-page" });
+        group.createEl("h4", { text: pageTitle });
+        currentPage = page;
+      }
 
-      const card = list.createDiv("pmn-sidebar-note");
+      const card = group.createDiv("pmn-sidebar-note");
       card.style.setProperty("--pmn-color", mark.color);
       card.toggleClass("is-selected", mark.id === options.selected);
       const row = card.createDiv("pmn-sidebar-row");
-      const link = row.createEl("button", { cls: "pmn-jump", text: mark.kind === "rectangle" ? tr("Rectangle", "矩形") : tr("Highlight", "文字高亮") });
+      const link = row.createEl("button", { cls: "pmn-jump", text: annotationLabel(mark.kind) });
       link.addEventListener("click", () => options.jump(mark));
       const actions = row.createDiv("pmn-sidebar-actions");
-      iconButton(actions, "link", tr("Copy annotation link", "复制批注链接"), () => {
-        void row.win.navigator.clipboard.writeText(blockLink(mark)).then(
-          () => new Notice(tr("Annotation link copied", "已复制批注链接")),
-          () => new Notice(tr("Could not copy the annotation link", "无法复制批注链接")),
-        );
-      });
+      iconButton(actions, "link", tr("Copy annotation block link", "复制批注块链接"), () =>
+        copyText(actions, blockLink(mark), tr("Annotation link copied", "已复制批注链接")),
+      );
+      const cite = iconButton(actions, "quote", tr("Copy PDF citation", "复制 PDF 引用"), () => citationMenu(cite, mark));
       iconButton(actions, "pencil", tr("Edit annotation", "编辑标注"), () => options.edit(mark));
-      if (mark.quote) {
-        const quote = card.createEl("button", { cls: "pmn-sidebar-quote", text: mark.quote, attr: { title: mark.quote } });
-        quote.addEventListener("click", () => options.jump(mark));
-      }
+      labels.push({ group, card, text: [pageTitle, link.textContent, mark.note, mark.quote].join(" ").toLocaleLowerCase() });
       if (mark.note.trim()) {
-        const body = card.createDiv("pmn-sidebar-body");
+        const body = card.createDiv("pmn-sidebar-body markdown-rendered");
         void MarkdownRenderer.render(this.app, mark.note, body, mark.file.path, this.rendering)
           .catch(() => { body.textContent = mark.note; });
       } else if (!mark.quote) {
         card.createDiv({ cls: "pmn-no-body", text: tr("No note", "无笔记") });
       }
+      if (mark.quote) {
+        const quote = card.createEl("button", { cls: "pmn-sidebar-quote", text: mark.quote, attr: { title: mark.quote } });
+        quote.addEventListener("click", () => options.jump(mark));
+      }
     }
+    const noResults = contentEl.createEl("p", { cls: "pmn-empty", text: tr("No matching annotations.", "没有匹配的批注。") });
+    const filter = () => {
+      const query = search.value.trim().toLocaleLowerCase();
+      const visiblePages = new Set<HTMLElement>();
+      for (const { group, card, text } of labels) {
+        card.hidden = !text.includes(query);
+        if (!card.hidden) visiblePages.add(group);
+      }
+      for (const section of list.children) (section as HTMLElement).hidden = !visiblePages.has(section as HTMLElement);
+      noResults.hidden = visiblePages.size !== 0;
+    };
+    search.addEventListener("input", () => {
+      this.query = search.value;
+      filter();
+    });
+    filter();
+    if (restoreFocus) {
+      search.focus();
+      search.setSelectionRange(cursor, cursor);
+    }
+    contentEl.scrollTop = scroll;
   }
 }

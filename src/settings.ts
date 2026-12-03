@@ -1,0 +1,74 @@
+import { App, normalizePath, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
+import { tr } from "./locale";
+
+export const defaultAnnotationFolder = "PDF Annotations";
+
+export type Preferences = {
+  annotationFolder: string;
+  showMargin: boolean;
+};
+
+export function annotationFolderPath(value: unknown): string | undefined {
+  if (typeof value !== "string") return;
+  const path = value.trim().replaceAll("\\", "/");
+  if (path === "/" || path === ".") return "/";
+  if (!path || path.startsWith("/") || /^[a-z]:/i.test(path)
+    || path.split("/").some((part) => part.startsWith("."))) return;
+  return normalizePath(path);
+}
+
+export class AnnotationSettings extends PluginSettingTab {
+  constructor(
+    app: App,
+    plugin: Plugin,
+    private getFolder: () => string,
+    private moveTo: (path: string) => Promise<number>,
+  ) {
+    super(app, plugin);
+  }
+
+  display(): void {
+    const { containerEl } = this;
+    containerEl.empty();
+    const control = new Setting(containerEl)
+      .setName(tr("Annotation folder", "批注目录"))
+      .setDesc(tr(
+        "Use a path relative to your vault, or / for the vault root. Applying moves the annotation files to that folder.",
+        "填写相对于 vault 根目录的路径，填写 / 则使用根目录。应用后会把现有批注文件迁过去。",
+      ));
+    control.addText((text) => {
+      text.setValue(this.getFolder()).setPlaceholder(defaultAnnotationFolder);
+      text.inputEl.setAttribute("aria-label", tr("Annotation folder", "批注目录"));
+      control.addButton((button) => button
+        .setButtonText(tr("Apply and move", "应用并迁移"))
+        .setCta()
+        .onClick(async () => {
+          const next = annotationFolderPath(text.getValue());
+          if (!next) {
+            new Notice(tr("Enter a visible folder within this vault.", "请输入 vault 内的可见目录。"));
+            return;
+          }
+          if (next === this.getFolder()) {
+            text.setValue(next);
+            return;
+          }
+
+          text.setDisabled(true);
+          button.setDisabled(true).setButtonText(tr("Moving…", "迁移中…"));
+          try {
+            const count = await this.moveTo(next);
+            text.setValue(this.getFolder());
+            new Notice(tr(
+              "Annotation folder set to " + next + ". Moved " + count + " files.",
+              "批注目录已设为 " + next + "，迁移了 " + count + " 个文件。",
+            ));
+          } catch (error) {
+            new Notice(error instanceof Error ? error.message : String(error));
+          } finally {
+            text.setDisabled(false);
+            button.setDisabled(false).setButtonText(tr("Apply and move", "应用并迁移"));
+          }
+        }));
+    });
+  }
+}

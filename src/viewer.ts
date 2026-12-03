@@ -1,6 +1,8 @@
 import { tr } from "./locale";
-import { Notice, setIcon, setTooltip, WorkspaceLeaf } from "obsidian";
-import { Area, Mark, Rect, SavedMark } from "./notes";
+import { App, Component, MarkdownRenderer, Menu, Notice, setIcon, setTooltip, WorkspaceLeaf } from "obsidian";
+import { Backlink, citationMenu, colors } from "./citations";
+import { textMarkBounds, textStyles, TextStyle } from "./markup";
+import { Area, isTextSelection, Mark, Rect, SavedMark, TextSelection } from "./notes";
 
 type Viewport = {
   width: number;
@@ -9,7 +11,12 @@ type Viewport = {
   convertToViewportRectangle(rect: Rect): number[];
 };
 
-type PageView = { div: HTMLElement; viewport: Viewport };
+type PageView = {
+  div: HTMLElement;
+  viewport: Viewport;
+  pdfPage?: { rotate: number };
+  textLayer?: { textLayer?: { textDivs: HTMLElement[] }; textDivs?: HTMLElement[] };
+};
 type Viewer = {
   container: HTMLElement;
   getPageView(index: number): PageView | undefined;
@@ -33,6 +40,63 @@ function getViewer(leaf: WorkspaceLeaf): Viewer | undefined {
 type Point = { x: number; y: number };
 type Box = { left: number; top: number; right: number; bottom: number };
 type Drag = { page: number; id: number; start: Point; end: Point; preview: HTMLElement };
+type PageHit = { box: Box; mark?: SavedMark; backlink?: Backlink };
+
+function textItem(page: PageView, node: Node, offset: number): [number, number] | undefined {
+  const item = node.parentElement?.closest<HTMLElement>(".textLayerNode");
+  if (!item) return;
+  const divs = page.textLayer?.textLayer?.textDivs ?? page.textLayer?.textDivs;
+  const index = item.dataset.idx === undefined ? (divs?.indexOf(item) ?? -1) : Number(item.dataset.idx);
+  if (!Number.isSafeInteger(index) || index < 0) return;
+  const prefix = item.doc.createRange();
+  prefix.selectNodeContents(item);
+  prefix.setEnd(node, offset);
+  return [index, prefix.toString().length];
+}
+
+function pointInItem(element: HTMLElement, offset: number): { node: Node; offset: number } | undefined {
+  const walker = element.doc.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const length = node.textContent?.length ?? 0;
+    if (offset <= length) return { node, offset };
+    offset -= length;
+  }
+}
+
+function backlinkRects(page: PageView, canvas: DOMRect, selection: TextSelection): Rect[] {
+  const [startIndex, startOffset, endIndex, endOffset] = selection;
+  const layer = page.div.querySelector(".textLayer");
+  if (!layer) return [];
+  const divs = page.textLayer?.textLayer?.textDivs ?? page.textLayer?.textDivs;
+  const item = (index: number) => layer.querySelector<HTMLElement>('.textLayerNode[data-idx="' + index + '"]') ?? divs?.[index];
+  const startElement = item(startIndex);
+  const endElement = item(endIndex);
+  if (!startElement || !endElement || !layer.contains(startElement) || !layer.contains(endElement)) return [];
+  const start = pointInItem(startElement, startOffset);
+  const end = pointInItem(endElement, endOffset);
+  if (!start || !end) return [];
+  const range = layer.doc.createRange();
+  range.setStart(start.node, start.offset);
+  range.setEnd(end.node, end.offset);
+  return Array.from(textRects(range, layer, page, canvas), ({ rect }) => rect);
+}
+
+// Text fragments omit the container boxes Range#getClientRects can include across lines.
+function* textRects(range: Range, layer: Element, page: PageView, canvas: DOMRect) {
+  const walker = layer.doc.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+  const fragment = layer.doc.createRange();
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!range.intersectsNode(node)) continue;
+    const from = node === range.startContainer ? range.startOffset : 0;
+    const to = node === range.endContainer ? range.endOffset : node.textContent?.length ?? 0;
+    fragment.setStart(node, from);
+    fragment.setEnd(node, to);
+    for (const box of fragment.getClientRects()) {
+      const rect = onPage(box, canvas, page.viewport);
+      if (rect) yield { rect, node, from, to };
+    }
+  }
+}
 
 function onPage(rect: Box, canvas: DOMRect, viewport: Viewport): Rect | undefined {
   const left = Math.max(rect.left, canvas.left);
@@ -93,17 +157,27 @@ export class Reader {
   private layers = new Map<HTMLElement, HTMLElement>();
   private filePath = "";
   private marks: SavedMark[] = [];
+  private backlinks: Backlink[] = [];
+  private hits = new Map<HTMLElement, PageHit[]>();
+  private popup?: HTMLElement;
+  private press?: Point;
+  private clickStart?: Point;
+  private popupPoint?: Point;
+  private selectionFrame = 0;
   private selectedId?: string;
   private drawing = false;
   private showMargin = true;
+  private marginRendering = new Component();
   private drag?: Drag;
-  private events = ["pagesinit", "pagerendered", "scalechanging", "rotationchanging"];
+  private events = ["pagesinit", "pagerendered", "textlayerrendered", "scalechanging", "rotationchanging"];
 
   constructor(
     private leaf: WorkspaceLeaf,
+    private app: App,
     private callbacks: {
-      create: (mark: Mark) => void;
+      create: (mark: Mark, quick?: boolean) => void;
       edit: (mark: SavedMark) => void;
+      openBacklink: (backlink: Backlink) => void;
       sidebar: () => void;
       activate: () => void;
     },
@@ -121,9 +195,28 @@ export class Reader {
     this.root.addEventListener("pointerdown", this.pointerDown, options);
     this.root.addEventListener("pointermove", this.pointerMove, options);
     this.root.addEventListener("pointerup", this.pointerUp, options);
-    this.root.addEventListener("pointercancel", this.cancelDrawing, options);
+    this.root.addEventListener("pointercancel", () => {
+      this.press = this.clickStart = undefined;
+      this.cancelDrawing();
+      this.hideSelection();
+    }, options);
+    this.root.addEventListener("dragstart", () => {
+      this.press = this.clickStart = undefined;
+      this.hideSelection();
+    }, options);
+    this.root.addEventListener("click", this.clickMark, options);
+    this.root.addEventListener("scroll", this.hideSelection, { ...options, passive: true });
+    this.root.doc.addEventListener("pointerdown", (event) => {
+      if (this.popup && !this.popup.contains(event.target as Node)) this.hideSelection();
+    }, options);
+    this.root.doc.addEventListener("pointerup", (event) => {
+      if (!this.root.contains(event.target as Node)) this.press = undefined;
+    }, options);
+    this.root.doc.addEventListener("selectionchange", this.scheduleSelection, { signal: this.listeners.signal });
     this.root.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && this.drawing) this.setDrawing(false);
+      if (event.key !== "Escape") return;
+      if (this.drawing) this.setDrawing(false);
+      this.hideSelection();
     }, options);
     this.schedule();
   }
@@ -132,10 +225,14 @@ export class Reader {
     return node.nodeType === 1 && !!(node as Element).closest(".pmn-layer, .pmn-toolbar");
   }
 
-  setData(filePath: string, marks: SavedMark[], selectedId: string | undefined, showMargin: boolean): void {
-    if (this.filePath !== filePath) this.setDrawing(false);
+  setData(filePath: string, marks: SavedMark[], backlinks: Backlink[], selectedId: string | undefined, showMargin: boolean): void {
+    if (this.filePath !== filePath) {
+      this.setDrawing(false);
+      this.hideSelection();
+    }
     this.filePath = filePath;
     this.marks = marks;
+    this.backlinks = backlinks;
     this.selectedId = selectedId;
     this.showMargin = showMargin;
     this.schedule();
@@ -177,17 +274,28 @@ export class Reader {
     this.bindViewer(getViewer(this.leaf));
     if (!this.viewer) return;
     this.setupToolbar();
+    this.marginRendering.unload();
+    this.marginRendering = new Component();
+    this.marginRendering.load();
 
     const existing = new Set(this.layers.keys());
-    const byPage = new Map<number, Array<{ mark: SavedMark; area: Area }>>();
+    const byPage = new Map<number, { marks: Array<{ mark: SavedMark; area: Area }>; backlinks: Backlink[] }>();
+    const entriesFor = (page: number) => {
+      let entries = byPage.get(page);
+      if (!entries) {
+        entries = { marks: [], backlinks: [] };
+        byPage.set(page, entries);
+      }
+      return entries;
+    };
     for (const mark of this.marks) {
       for (const area of mark.areas) {
-        const entries = byPage.get(area.page) ?? [];
-        entries.push({ mark, area });
-        byPage.set(area.page, entries);
+        entriesFor(area.page).marks.push({ mark, area });
       }
     }
 
+    for (const backlink of this.backlinks) entriesFor(backlink.page).backlinks.push(backlink);
+    this.hits.clear();
     const scroller = this.viewer.container.getBoundingClientRect();
     for (const [number, entries] of byPage) {
       const page = this.viewer.getPageView(number - 1);
@@ -206,7 +314,9 @@ export class Reader {
       const right = roomRight >= 140 || roomRight >= roomLeft;
       const width = Math.min(220, right ? roomRight : roomLeft);
       const cards: Array<{ mark: SavedMark; top: number }> = [];
-      for (const { mark, area } of entries) {
+      const hits: PageHit[] = [];
+      const painted = new Set<string>();
+      for (const { mark, area } of entries.marks) {
         const selected = this.selectedId === mark.id;
         let top = Infinity;
         for (const rect of area.rects) {
@@ -215,16 +325,35 @@ export class Reader {
           const shape = layer.createDiv({ cls: "pmn-mark is-" + mark.kind });
           shape.toggleClass("is-selected", selected);
           shape.setCssProps({ "--pmn-color": mark.color, "--pmn-border": mark.border });
-          setBox(shape, box);
           if (mark.kind === "rectangle") {
+            setBox(shape, box);
             for (const edge of ["top", "bottom", "left", "right"]) {
               shape.createDiv({ cls: "pmn-edge is-" + edge }).addEventListener("click", () => this.callbacks.edit(mark));
             }
+          } else {
+            hits.push({ box, mark });
+            const bounds = textMarkBounds(rect, mark.kind, page.pdfPage?.rotate ?? 0);
+            setBox(shape, displayBox(bounds, page, canvas, origin));
+            if (mark.kind === "highlight") painted.add(rect.join(","));
           }
         }
         if (mark.note.trim()) cards.push({ mark, top });
       }
 
+      for (const backlink of entries.backlinks) {
+        const rects = backlink.rects ?? (backlink.selection ? backlinkRects(page, canvas, backlink.selection) : []);
+        for (const rect of rects) {
+          const box = displayBox(rect, page, canvas, origin);
+          hits.push({ box, backlink });
+          const key = rect.join(",");
+          if (painted.has(key)) continue;
+          const shape = layer.createDiv({ cls: "pmn-mark is-backlink" });
+          shape.style.setProperty("--pmn-color", backlink.color);
+          setBox(shape, box);
+          painted.add(key);
+        }
+      }
+      this.hits.set(page.div, hits);
       if (this.showMargin && width >= 140 && cards.length) this.renderMargin(layer, cards, width, right);
     }
 
@@ -238,41 +367,59 @@ export class Reader {
   private renderMargin(layer: HTMLElement, cards: Array<{ mark: SavedMark; top: number }>, width: number, right: boolean): void {
     const rail = layer.createDiv({ cls: "pmn-margin is-" + (right ? "right" : "left") });
     rail.style.width = width + "px";
-    let bottom = 0;
+    const rendered: Array<{ card: HTMLElement; top: number }> = [];
+    const ready: Promise<void>[] = [];
     for (const { mark, top } of cards.sort((a, b) => a.top - b.top)) {
-      const card = rail.createEl("button", { cls: "pmn-margin-note", attr: { type: "button" } });
+      const card = rail.createDiv("pmn-margin-note");
       card.style.setProperty("--pmn-color", mark.color);
       card.toggleClass("is-selected", this.selectedId === mark.id);
-      card.createSpan({ text: mark.note });
-      setTooltip(card, mark.note, { placement: right ? "left" : "right" });
-      card.addEventListener("click", () => this.callbacks.edit(mark));
-      const y = Math.max(top, bottom);
-      card.style.top = y + "px";
-      bottom = y + card.offsetHeight + 5;
+      const body = card.createDiv("pmn-margin-body markdown-rendered");
+      const edit = () => this.callbacks.edit(mark);
+      iconButton(card, "pencil", tr("Edit annotation", "编辑批注"), edit);
+      card.addEventListener("click", (event) => {
+        if (!(event.target as Element).closest("a, button, input, iframe") && this.window.getSelection()?.isCollapsed !== false) edit();
+      });
+      rendered.push({ card, top });
+      ready.push(MarkdownRenderer.render(this.app, mark.note, body, mark.file.path, this.marginRendering)
+        .catch(() => { body.textContent = mark.note; }));
     }
-    // Keep cards on their own page when multiple notes have nearby anchors.
-    if (bottom > rail.clientHeight) {
-      let next = rail.clientHeight;
-      for (const card of Array.from(rail.children).reverse() as HTMLElement[]) {
-        const y = Math.min(Number.parseFloat(card.style.top), next - card.offsetHeight);
-        card.style.top = Math.max(0, y) + "px";
-        card.hidden = y < 0;
-        next = y - 5;
+
+    const position = () => {
+      if (!rail.isConnected) return;
+      let bottom = 0;
+      for (const { card, top } of rendered) {
+        card.hidden = false;
+        const y = Math.max(top, bottom);
+        card.style.top = y + "px";
+        bottom = y + card.offsetHeight + 5;
       }
-    }
+      // Keep cards on their own page when multiple notes have nearby anchors.
+      if (bottom > rail.clientHeight) {
+        let next = rail.clientHeight;
+        for (let i = rendered.length - 1; i >= 0; i--) {
+          const { card } = rendered[i];
+          const y = Math.min(Number.parseFloat(card.style.top), next - card.offsetHeight);
+          card.style.top = Math.max(0, y) + "px";
+          card.hidden = y < 0;
+          next = y - 5;
+        }
+      }
+    };
+    position();
+    void Promise.all(ready).then(position);
   }
 
-  highlight(): boolean {
-    if (!this.viewer || !this.filePath) return false;
+  private readSelection(): { mark: Mark; bounds: DOMRect } | undefined {
+    if (!this.viewer || !this.filePath || this.drawing) return;
     const selection = this.window.getSelection();
-    if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return;
     const range = selection.getRangeAt(0);
     const layerOf = (node: Node) => (node.nodeType === 1 ? node as Element : node.parentElement)?.closest(".textLayer");
     const start = layerOf(range.startContainer);
     const end = layerOf(range.endContainer);
-    if (!start || !end || !this.root.contains(start) || !this.root.contains(end)) return false;
+    if (!start || !end || !this.root.contains(start) || !this.root.contains(end)) return;
     const quote = selection.toString().trim();
-    if (!quote) return false;
+    if (!quote) return;
 
     const from = Number(start.parentElement?.dataset.pageNumber);
     const to = Number(end.parentElement?.dataset.pageNumber);
@@ -283,27 +430,153 @@ export class Reader {
       const text = view?.div.querySelector(":scope > .textLayer");
       if (!view || !canvas?.width || !canvas.height || !text) continue;
 
-      const fragment = text.doc.createRange();
-      const walker = text.doc.createTreeWalker(text, NodeFilter.SHOW_TEXT);
-      const rects: Rect[] = [];
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!range.intersectsNode(node)) continue;
-        fragment.selectNodeContents(node);
-        if (node === range.startContainer) fragment.setStart(node, range.startOffset);
-        if (node === range.endContainer) fragment.setEnd(node, range.endOffset);
-        for (const box of fragment.getClientRects()) {
-          const rect = onPage(box, canvas, view.viewport);
-          if (rect) rects.push(rect);
-        }
-      }
-      if (rects.length) areas.push({ page, rects });
+      const fragments = [...textRects(range, text, view, canvas)];
+      if (!fragments.length) continue;
+      const first = fragments[0];
+      const last = fragments[fragments.length - 1];
+      const begin = textItem(view, first.node, first.from);
+      const end = textItem(view, last.node, last.to);
+      const indices = begin && end ? [...begin, ...end] : undefined;
+      areas.push({
+        page, rects: fragments.map(({ rect }) => rect),
+        selection: isTextSelection(indices) ? indices : undefined,
+      });
     }
-    if (!areas.length) return false;
-    selection.removeAllRanges();
-    this.callbacks.activate();
-    this.callbacks.create({ pdf: this.filePath, kind: "highlight", areas, color: "#ffd54f", border: "solid", quote, note: "" });
+    if (!areas.length) return;
+    return {
+      mark: { pdf: this.filePath, kind: "highlight", areas, color: colors[0].hex, border: "solid", quote, note: "" },
+      bounds: range.getBoundingClientRect(),
+    };
+  }
+
+  highlight(): boolean {
+    const selection = this.readSelection();
+    if (!selection) return false;
+    this.finishSelection(selection.mark);
     return true;
   }
+
+  private finishSelection(mark: Mark, quick = false): void {
+    this.hideSelection();
+    this.window.getSelection()?.removeAllRanges();
+    this.callbacks.activate();
+    this.callbacks.create(mark, quick);
+  }
+
+  private scheduleSelection = (): void => {
+    if (this.press || this.selectionFrame) return;
+    this.selectionFrame = this.window.requestAnimationFrame(() => {
+      this.selectionFrame = 0;
+      if (!this.press) this.showSelection();
+    });
+  };
+
+  private hideSelection = (): void => {
+    this.window.cancelAnimationFrame(this.selectionFrame);
+    this.selectionFrame = 0;
+    this.popupPoint = undefined;
+    this.popup?.remove();
+    this.popup = undefined;
+  };
+
+  private showSelection(): void {
+    const selection = this.readSelection();
+    const point = this.popupPoint;
+    this.hideSelection();
+    if (!selection) return;
+
+    const { mark, bounds } = selection;
+    const popup = this.root.doc.body.createDiv({ cls: "pmn-selection", attr: { role: "toolbar", "aria-label": tr("PDF selection", "PDF 选区") } });
+    this.popup = popup;
+    popup.addEventListener("pointerdown", (event) => event.preventDefault());
+    popup.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") this.hideSelection();
+    });
+    let style: TextStyle = "highlight";
+    const styleGroup = popup.createDiv("pmn-text-style");
+    const styleButtons = textStyles.map(({ kind, icon, label }) =>
+      iconButton(styleGroup, icon, label(), () => {
+        style = kind;
+        for (const [index, item] of textStyles.entries()) {
+          styleButtons[index].setAttribute("aria-pressed", String(item.kind === style));
+        }
+      }),
+    );
+    for (const [index, item] of textStyles.entries()) {
+      styleButtons[index].setAttribute("aria-pressed", String(item.kind === style));
+    }
+    const palette = popup.createDiv("pmn-palette");
+    for (const color of colors) {
+      const label = tr("Apply ", "应用颜色 ") + color.label();
+      const swatch = iconButton(palette, "circle", label, () =>
+        this.finishSelection({ ...mark, kind: style, color: color.hex }, true),
+      );
+      swatch.addClass("pmn-swatch");
+      swatch.style.setProperty("--pmn-color", color.hex);
+    }
+    iconButton(popup, "pencil", tr("Add annotation", "添加批注"), () => this.finishSelection({ ...mark, kind: style }));
+    const cite = iconButton(popup, "quote", tr("Copy PDF citation", "复制 PDF 引用"), () => citationMenu(cite, mark, () => {
+      this.window.getSelection()?.removeAllRanges();
+      this.hideSelection();
+    }));
+    const width = popup.offsetWidth;
+    const height = popup.offsetHeight;
+    const x = point?.x ?? bounds.right;
+    const y = point?.y ?? bounds.bottom;
+    popup.setCssProps({
+      left: Math.max(8, Math.min(x - width / 2, this.window.innerWidth - width - 8)) + "px",
+      top: (y + height + 16 <= this.window.innerHeight ? y + 8 : Math.max(8, y - height - 8)) + "px",
+    });
+  }
+
+  private clickMark = (event: MouseEvent): void => {
+    const press = this.clickStart;
+    this.clickStart = undefined;
+    if (!press || this.drawing || event.button !== 0 || event.defaultPrevented
+      || Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4
+      || this.window.getSelection()?.isCollapsed === false) return;
+
+    const element = event.target as Element | null;
+    if (element?.closest("a, button, .annotationLayer, .pmn-edge")) return;
+    const page = element?.closest<HTMLElement>(".page[data-page-number]");
+    if (!page) return;
+    const origin = this.layers.get(page)?.getBoundingClientRect();
+    if (!origin) return;
+
+    const x = event.clientX - origin.left;
+    const y = event.clientY - origin.top;
+    const marks = new Set<SavedMark>();
+    const links = new Map<string, Backlink>();
+    for (const { box, mark, backlink } of this.hits.get(page) ?? []) {
+      if (x < box.left || x > box.right || y < box.top || y > box.bottom) continue;
+      if (mark) marks.add(mark);
+      if (backlink) links.set(backlink.file.path + ":" + backlink.line, backlink);
+    }
+    const edits = [...marks];
+    const references = [...links.values()];
+    if (!edits.length && !references.length) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    this.hideSelection();
+    if (edits.length && !references.length) {
+      this.callbacks.edit(edits[edits.length - 1]);
+    } else if (!edits.length && references.length === 1) {
+      this.callbacks.openBacklink(references[0]);
+    } else {
+      const menu = new Menu();
+      if (edits.length) {
+        menu.addItem((item) => item.setTitle(tr("Edit annotation", "编辑批注")).setIcon("pencil")
+          .onClick(() => this.callbacks.edit(edits[edits.length - 1])));
+        menu.addSeparator();
+      }
+      for (const reference of references) {
+        menu.addItem((item) => item.setTitle(reference.file.basename + " · " + (reference.line + 1)).setIcon("file-text")
+          .onClick(() => this.callbacks.openBacklink(reference)));
+      }
+      menu.showAtPosition({ x: event.clientX, y: event.clientY }, this.root.doc);
+    }
+  };
 
   toggleRectangle(): void {
     this.setDrawing(!this.drawing);
@@ -312,14 +585,20 @@ export class Reader {
   private setDrawing(drawing: boolean): void {
     this.cancelDrawing();
     this.drawing = drawing;
+    if (drawing) this.hideSelection();
     this.root.toggleClass("pmn-drawing", drawing);
     this.rectangleButton?.setAttribute("aria-pressed", String(drawing));
   }
 
   private pointerDown = (event: PointerEvent): void => {
-    if (!this.drawing || !this.viewer || !this.filePath || this.drag || event.button !== 0 || !event.isPrimary) return;
+    if (!this.viewer || !this.filePath || this.drag || event.button !== 0 || !event.isPrimary) return;
     const element = event.target as Element | null;
     const page = element?.closest<HTMLElement>(".page[data-page-number]");
+    this.clickStart = undefined;
+    if (!this.drawing) {
+      this.press = page ? { x: event.clientX, y: event.clientY } : undefined;
+      return;
+    }
     const number = Number(page?.dataset.pageNumber);
     if (!page || !page.querySelector(":scope > .canvasWrapper")) return;
     event.preventDefault();
@@ -371,7 +650,15 @@ export class Reader {
 
   private pointerUp = (event: PointerEvent): void => {
     const drag = this.drag;
-    if (!drag || drag.id !== event.pointerId || !this.viewer) return;
+    if (!drag) {
+      if (event.button !== 0 || !event.isPrimary || !this.press) return;
+      this.clickStart = this.press;
+      this.press = undefined;
+      this.popupPoint = { x: event.clientX, y: event.clientY };
+      this.scheduleSelection();
+      return;
+    }
+    if (drag.id !== event.pointerId || !this.viewer) return;
     event.preventDefault();
     event.stopPropagation();
     const box = this.dragBox({ x: event.clientX, y: event.clientY });
@@ -410,6 +697,8 @@ export class Reader {
     this.bindViewer();
     this.window.cancelAnimationFrame(this.frame);
     this.listeners.abort();
+    this.marginRendering.unload();
+    this.hideSelection();
     this.setDrawing(false);
     this.toolbar?.remove();
     for (const layer of this.layers.values()) layer.remove();

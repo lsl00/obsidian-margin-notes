@@ -1,8 +1,13 @@
 import { tr } from "./locale";
 import { PDFDocument, PDFHexString, PDFName, PDFNumber } from "pdf-lib";
 import { Mark } from "./notes";
+import { quadPoints, textMarkBounds } from "./markup";
 
 const number = (value: number) => PDFNumber.of(value).toString();
+
+const subtypes: Record<Mark["kind"], string> = {
+  rectangle: "Square", highlight: "Highlight", underline: "Underline", strikeout: "StrikeOut",
+};
 
 export async function annotatedPdf(bytes: ArrayBuffer, marks: Mark[]): Promise<Uint8Array<ArrayBuffer>> {
   const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
@@ -10,6 +15,7 @@ export async function annotatedPdf(bytes: ArrayBuffer, marks: Mark[]): Promise<U
   const { context } = pdf;
   for (const mark of marks) {
     const square = mark.kind === "rectangle";
+    const highlight = mark.kind === "highlight";
     const dashed = mark.border === "dashed";
     const color = [1, 3, 5].map((offset) => parseInt(mark.color.slice(offset, offset + 2), 16) / 255);
     for (const area of mark.areas) {
@@ -27,30 +33,33 @@ export async function annotatedPdf(bytes: ArrayBuffer, marks: Mark[]): Promise<U
       const height = top - bottom;
       const stroke = Math.min(2, width / 3, height / 3);
       const rgb = color.map(number).join(" ");
-      const boxes = area.rects.map(([x1, y1, x2, y2]) =>
-        [x1 - left, y1 - bottom, x2 - x1, y2 - y1].map(number).join(" ") + " re").join("\n");
+      const rotation = page.getRotation().angle;
+      const boxes = area.rects.map((rect) => {
+        const [x1, y1, x2, y2] = mark.kind === "rectangle" ? rect : textMarkBounds(rect, mark.kind, rotation);
+        return [x1 - left, y1 - bottom, x2 - x1, y2 - y1].map(number).join(" ") + " re";
+      }).join("\n");
       const commands = square
         ? [
           rgb + " RG", number(stroke) + " w", dashed ? "[5 3] 0 d" : "[] 0 d",
           [stroke / 2, stroke / 2, width - stroke, height - stroke].map(number).join(" ") + " re S",
         ]
-        : ["/Mark gs", rgb + " rg", boxes, "f"];
+        : [...(highlight ? ["/Mark gs"] : []), rgb + " rg", boxes, "f"];
       const appearance = context.flateStream(["q", ...commands, "Q"].join("\n"), {
         Type: "XObject", Subtype: "Form", BBox: [0, 0, width, height],
-        Resources: square ? {} : { ExtGState: { Mark: { Type: "ExtGState", ca: 0.35, BM: "Multiply" } } },
+        Resources: highlight ? { ExtGState: { Mark: { Type: "ExtGState", ca: 0.35, BM: "Multiply" } } } : {},
       });
 
       const annotation = context.obj({
-        Type: "Annot", Subtype: square ? "Square" : tr("Highlight", "文字高亮"),
+        Type: "Annot", Subtype: subtypes[mark.kind],
         Rect: [left, bottom, right, top], C: color, F: 4,
         AP: { N: context.register(appearance) },
       });
       if (square) {
         annotation.set(PDFName.of("BS"), context.obj({ W: stroke, S: dashed ? "D" : "S", ...(dashed ? { D: [5, 3] } : {}) }));
       } else {
-        const quads = area.rects.flatMap(([x1, y1, x2, y2]) => [x1, y2, x2, y2, x1, y1, x2, y1]);
+        const quads = area.rects.flatMap((rect) => quadPoints(rect, rotation));
         annotation.set(PDFName.of("QuadPoints"), context.obj(quads));
-        annotation.set(PDFName.of("CA"), context.obj(0.35));
+        if (highlight) annotation.set(PDFName.of("CA"), context.obj(0.35));
       }
       if (mark.note) annotation.set(PDFName.of("Contents"), PDFHexString.fromText(mark.note));
       page.node.addAnnot(context.register(annotation));

@@ -1,38 +1,58 @@
 import { tr } from "./locale";
 import { FileView, Notice, Plugin, TFile, WorkspaceLeaf } from "obsidian";
+import { Backlink, Backlinks } from "./citations";
 import { annotatedPdf, downloadPdf } from "./export";
-import { isNotePath, Mark, Notes, SavedMark } from "./notes";
+import { Mark, Notes, SavedMark } from "./notes";
+import { annotationFolderPath, AnnotationSettings, defaultAnnotationFolder, Preferences } from "./settings";
 import { Editor, Sidebar, sidebarType } from "./ui";
 import { Reader } from "./viewer";
 
 export default class PdfMarginNotes extends Plugin {
   private notes!: Notes;
+  private backlinks!: Backlinks;
   private readers = new Map<WorkspaceLeaf, Reader>();
   private currentLeaf?: WorkspaceLeaf;
   private selected?: string;
-  private showMargin = true;
+  private preferences: Preferences = { annotationFolder: defaultAnnotationFolder, showMargin: true };
+  private settingsWrite = Promise.resolve();
   private refreshFrame = 0;
 
   async onload(): Promise<void> {
-    this.showMargin = (await this.loadData())?.showMargin !== false;
-    this.notes = new Notes(this.app, this.scheduleRefresh);
+    const previous = await this.loadData();
+    this.preferences = {
+      annotationFolder: annotationFolderPath(previous?.annotationFolder) ?? defaultAnnotationFolder,
+      showMargin: previous?.showMargin !== false,
+    };
+    this.notes = new Notes(this.app, this.preferences.annotationFolder, this.scheduleRefresh);
+    this.addSettingTab(new AnnotationSettings(this.app, this,
+      () => this.preferences.annotationFolder,
+      (folder) => this.notes.moveTo(folder, () => this.updatePreferences(() => ({ annotationFolder: folder }))),
+    ));
+    this.backlinks = new Backlinks(this.app);
     this.registerView(sidebarType, (leaf) => new Sidebar(leaf, this.scheduleRefresh));
     const { vault, workspace } = this.app;
 
     this.registerEvent(vault.on("create", (file) => {
-      if (file instanceof TFile && isNotePath(file.path)) void this.notes.read(file).catch(this.report);
+      if (file instanceof TFile && this.notes.managesPath(file.path)) void this.notes.read(file).catch(this.report);
     }));
     this.registerEvent(vault.on("modify", (file) => {
-      if (file instanceof TFile && isNotePath(file.path)) void this.notes.read(file).catch(this.report);
+      if (file instanceof TFile && this.notes.managesPath(file.path)) void this.notes.read(file).catch(this.report);
     }));
     this.registerEvent(vault.on("delete", (file) => {
-      if (file instanceof TFile) this.notes.remove(file);
+      if (!(file instanceof TFile)) return;
+      this.notes.remove(file);
+      this.backlinks.remove(file);
+      this.scheduleRefresh();
     }));
     this.registerEvent(vault.on("rename", (file, oldPath) => {
-      if (file instanceof TFile && (isNotePath(oldPath) || isNotePath(file.path))) {
+      if (file instanceof TFile && (this.notes.managesPath(oldPath) || this.notes.managesPath(file.path))) {
         void this.notes.read(file).catch(this.report);
       }
       this.scheduleRefresh();
+    }));
+    const metadata = this.app.metadataCache;
+    this.registerEvent(metadata.on("changed", (file, _, cache) => {
+      if (this.backlinks.update(file, cache)) this.scheduleRefresh();
     }));
     this.registerEvent(workspace.on("layout-change", this.scheduleRefresh));
     this.registerEvent(workspace.on("file-open", this.scheduleRefresh));
@@ -43,6 +63,7 @@ export default class PdfMarginNotes extends Plugin {
     workspace.onLayoutReady(() => {
       if (workspace.activeLeaf?.view.getViewType() === "pdf") this.currentLeaf = workspace.activeLeaf;
       this.scheduleRefresh();
+      for (const file of vault.getMarkdownFiles()) this.backlinks.update(file, metadata.getFileCache(file));
       void this.notes.load().catch(this.report);
     });
 
@@ -112,8 +133,12 @@ export default class PdfMarginNotes extends Plugin {
       const file = this.fileOf(leaf)!;
       let reader = this.readers.get(leaf);
       if (!reader) {
-        reader = new Reader(leaf, {
-          create: (mark) => this.edit(mark),
+        reader = new Reader(leaf, this.app, {
+          create: (mark, quick) => {
+            if (quick) void this.save(mark).catch(this.report);
+            else this.edit(mark);
+          },
+          openBacklink: (reference) => void this.openBacklink(reference).catch(this.report),
           edit: (mark) => {
             this.currentLeaf = leaf;
             this.select(mark);
@@ -127,7 +152,8 @@ export default class PdfMarginNotes extends Plugin {
         });
         this.readers.set(leaf, reader);
       }
-      reader.setData(file.path, this.notes.forPdf(file.path), this.selected, this.showMargin);
+      const marks = this.notes.forPdf(file.path);
+      reader.setData(file.path, marks, this.backlinks.forPdf(file, marks), this.selected, this.preferences.showMargin);
     }
     if (!this.currentLeaf || !leaves.has(this.currentLeaf)) {
       this.currentLeaf = leaves.values().next().value;
@@ -140,11 +166,9 @@ export default class PdfMarginNotes extends Plugin {
         title: file?.basename ?? "",
         marks,
         selected: this.selected,
-        showMargin: this.showMargin,
+        showMargin: this.preferences.showMargin,
         toggleMargin: () => {
-          this.showMargin = !this.showMargin;
-          this.scheduleRefresh();
-          void this.saveData({ showMargin: this.showMargin }).catch(this.report);
+          void this.updatePreferences(({ showMargin }) => ({ showMargin: !showMargin })).catch(this.report);
         },
         jump: (mark) => {
           if (this.currentLeaf) workspace.setActiveLeaf(this.currentLeaf, { focus: true });
@@ -160,16 +184,39 @@ export default class PdfMarginNotes extends Plugin {
     }
   };
 
+  private updatePreferences(change: (current: Preferences) => Partial<Preferences>): Promise<void> {
+    const next = this.settingsWrite.catch(() => {}).then(async () => {
+      const preferences = { ...this.preferences, ...change(this.preferences) };
+      await this.saveData(preferences);
+      this.preferences = preferences;
+      this.scheduleRefresh();
+    });
+    this.settingsWrite = next;
+    return next;
+  }
+
   private select(mark: SavedMark): void {
     this.selected = mark.id;
     this.scheduleRefresh();
   }
 
   private edit(mark: Mark, existing?: SavedMark): void {
-    new Editor(this.app, mark, async (updated) => {
-      this.selected = await this.notes.save(updated, existing);
-      this.scheduleRefresh();
-    }, existing ? () => this.notes.delete(existing) : undefined).open();
+    new Editor(this.app, mark, (updated) => this.save(updated, existing),
+      existing ? () => this.notes.delete(existing) : undefined).open();
+  }
+
+  private async save(mark: Mark, existing?: SavedMark): Promise<void> {
+    this.selected = await this.notes.save(mark, existing);
+    this.scheduleRefresh();
+  }
+
+  private async openBacklink({ file, line }: Backlink): Promise<void> {
+    const workspace = this.app.workspace;
+    const leaf = workspace.getLeavesOfType("markdown").find((item) =>
+      item.view instanceof FileView && item.view.file === file,
+    ) ?? workspace.getLeaf("tab");
+    await leaf.openFile(file, { active: true, eState: { line, scroll: line, focus: true } });
+    await workspace.revealLeaf(leaf);
   }
 
   private async openSidebar(): Promise<void> {
