@@ -3,7 +3,7 @@ import { App, Component, ItemView, MarkdownRenderer, Modal, Notice, Setting, Wor
 import { citationMenu, copyText } from "./citations";
 import { annotationLabel, isTextStyle, textStyles } from "./markup";
 import { blockLink, Mark, SavedMark } from "./notes";
-import { iconButton } from "./viewer";
+import { iconButton } from "./controls";
 
 export const sidebarType = "pdf-margin-notes-sidebar";
 

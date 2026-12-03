@@ -14,7 +14,13 @@ const namedColors = new Map(colors.map(({ name, hex }) => [name, hex]));
 namedColors.set("red", "#ff8585");
 namedColors.set("orange", "#ffac61");
 
-type Format = "quote" | "callout" | "nested";
+export const citationFormats = [
+  { format: "quote", icon: "quote", label: () => tr("Copy as quote", "复制为引用") },
+  { format: "callout", icon: "message-square", label: () => tr("Copy as callout", "复制为 Callout") },
+  { format: "nested", icon: "messages-square", label: () => tr("Copy as quote in callout", "复制为 Callout 内嵌引用") },
+] as const;
+
+type Format = typeof citationFormats[number]["format"];
 type Target = { page: number; selection?: TextSelection; rects?: Rect[]; color?: string };
 type Link = { path: string; line: number; target: Target | string };
 export type Backlink = Target & { file: TFile; line: number; color: string };
@@ -117,15 +123,15 @@ export function copyText(element: HTMLElement, text: string, success: string, co
   );
 }
 
-export function citationMenu(button: HTMLElement, mark: Mark, copied?: () => void): void {
+export function copyCitation(element: HTMLElement, mark: Mark, format: Format, copied?: () => void): void {
+  copyText(element, formatCitation(mark, format), tr("PDF citation copied", "已复制 PDF 引用"), copied);
+}
+
+export function citationMenu(button: HTMLElement, mark: Mark): void {
   const menu = new Menu();
-  const add = (title: string, icon: string, format: Format) => menu.addItem((item) => item
-    .setTitle(title).setIcon(icon).onClick(() =>
-      copyText(button, formatCitation(mark, format), tr("PDF citation copied", "已复制 PDF 引用"), copied),
-    ));
-  add(tr("Copy as quote", "复制为引用"), "quote", "quote");
-  add(tr("Copy as callout", "复制为 Callout"), "message-square", "callout");
-  add(tr("Copy as quote in callout", "复制为 Callout 内嵌引用"), "messages-square", "nested");
+  for (const { format, icon, label } of citationFormats) {
+    menu.addItem((item) => item.setTitle(label()).setIcon(icon).onClick(() => copyCitation(button, mark, format)));
+  }
   const bounds = button.getBoundingClientRect();
   menu.showAtPosition({ x: bounds.left, y: bounds.bottom }, button.doc);
 }
