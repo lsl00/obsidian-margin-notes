@@ -1,4 +1,5 @@
 import { App, CachedMetadata, Menu, Notice, parseLinktext, ReferenceCache, TFile } from "obsidian";
+import { quotedNote, QuotedNote } from "./external-quotes";
 import { tr } from "./locale";
 import { Area, isRect, isTextSelection, Mark, Rect, SavedMark, TextSelection } from "./notes";
 
@@ -22,8 +23,14 @@ export const citationFormats = [
 
 type Format = typeof citationFormats[number]["format"];
 type Target = { page: number; selection?: TextSelection; rects?: Rect[]; color?: string };
-type Link = { path: string; line: number; target: Target | string };
-export type Backlink = Target & { file: TFile; line: number; color: string };
+type Link = { path: string; line: number; target: Target | string; quoted?: QuotedNote };
+export type ExternalNote = Mark & { id: string; file: TFile; sourceLine: number };
+export type DisplayNote = SavedMark | ExternalNote;
+export type Backlink = Target & { file: TFile; line: number; color: string; external?: ExternalNote };
+
+export function referencedNotes(backlinks: Backlink[]): ExternalNote[] {
+  return [...new Set(backlinks.flatMap(({ external }) => external ? [external] : []))];
+}
 
 function numbers(value: string | null): number[] | undefined {
   if (!value) return;
@@ -52,17 +59,30 @@ function parseReference(ref: ReferenceCache): Link | undefined {
 export class Backlinks {
   private references = new Map<TFile, Link[]>();
 
-  constructor(private app: App) {}
+  constructor(private app: App, private changed: () => void) {}
 
-  update(file: TFile, cache: CachedMetadata | null): boolean {
+  update(file: TFile, cache: CachedMetadata | null, data?: string): boolean {
     if (file.extension !== "md") return false;
     const links: Link[] = [];
-    for (const ref of [...(cache?.links ?? []), ...(cache?.embeds ?? [])]) {
-      const link = parseReference(ref);
-      if (link) links.push(link);
+    const parsed = [...(cache?.links ?? []), ...(cache?.embeds ?? [])]
+      .flatMap((ref) => {
+        const link = parseReference(ref);
+        return link ? [{ ref, link }] : [];
+      });
+    const external = data !== undefined && cache?.frontmatter?.["pdf-margin-notes"] !== 2;
+    const lines = external ? data.split(/\r?\n/) : undefined;
+    const citations = parsed.filter(({ link }) => typeof link.target !== "string").map(({ ref }) => ref);
+    for (const { ref, link } of parsed) {
+      if (lines && typeof link.target !== "string") link.quoted = quotedNote(lines, ref, citations);
+      links.push(link);
     }
     if (!links.length) return this.references.delete(file);
     this.references.set(file, links);
+    if (data === undefined && citations.length && cache?.frontmatter?.["pdf-margin-notes"] !== 2) {
+      void this.app.vault.cachedRead(file).then((raw) => {
+        if (this.references.get(file) === links && this.update(file, cache, raw)) this.changed();
+      }).catch((error: unknown) => console.warn("PDF Margin Notes could not read a citation note", error));
+    }
     return true;
   }
 
@@ -72,9 +92,10 @@ export class Backlinks {
 
   forPdf(pdf: TFile, marks: SavedMark[]): Backlink[] {
     const results: Backlink[] = [];
+    const externalNotes = new Map<string, ExternalNote>();
     const byId = new Map(marks.map((mark) => [mark.id, mark]));
     for (const [file, links] of this.references) {
-      for (const { path, line, target } of links) {
+      for (const { path, line, target, quoted } of links) {
         const destination = this.app.metadataCache.getFirstLinkpathDest(path, file.path);
         if (typeof target === "string") {
           const mark = byId.get(target);
@@ -82,10 +103,25 @@ export class Backlinks {
             for (const { page, rects } of mark.areas) results.push({ file, line, page, rects, color: mark.color });
           }
         } else if (destination === pdf) {
-          results.push({ ...target, file, line, color: target.color ?? colors[0].hex });
+          const color = target.color ?? colors[0].hex;
+          let external: ExternalNote | undefined;
+          if (quoted) {
+            const id = "quote:" + file.path + ":" + quoted.start;
+            external = externalNotes.get(id);
+            if (!external) {
+              external = { id, file, sourceLine: quoted.start, pdf: pdf.path, kind: "highlight",
+                color, border: "solid", areas: [], note: quoted.note, quote: quoted.quote };
+              externalNotes.set(id, external);
+            }
+            const area = { page: target.page, rects: target.rects ?? [], selection: target.selection };
+            const key = JSON.stringify(area);
+            if (!external.areas.some((existing) => JSON.stringify(existing) === key)) external.areas.push(area);
+          }
+          results.push({ ...target, file, line, color, external });
         }
       }
     }
+    for (const note of externalNotes.values()) note.areas.sort((a, b) => a.page - b.page);
     return results;
   }
 }

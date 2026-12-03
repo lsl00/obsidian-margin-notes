@@ -1,31 +1,54 @@
 import { tr } from "./locale";
 import { App, Component, ItemView, MarkdownRenderer, Modal, Notice, Setting, WorkspaceLeaf } from "obsidian";
-import { citationMenu, copyText } from "./citations";
+import { citationMenu, colors, copyText, DisplayNote, ExternalNote } from "./citations";
 import { annotationLabel, isTextStyle, textStyles } from "./markup";
-import { blockLink, Mark, SavedMark } from "./notes";
+import { blockLink, defaultBorderWidth, isBorderWidth, Mark, SavedMark } from "./notes";
 import { iconButton } from "./controls";
 
 export const sidebarType = "pdf-margin-notes-sidebar";
 
-export class Editor extends Modal {
+export class Editor {
+  private contentEl?: HTMLElement;
+
   constructor(
-    app: App,
+    private doc: Document,
     private mark: Mark,
     private saveMark: (mark: Mark) => Promise<void>,
     private deleteMark?: () => Promise<void>,
-  ) {
-    super(app);
-  }
+  ) {}
 
-  onOpen(): void {
-    const { contentEl, mark } = this;
-    this.setTitle(this.deleteMark ? tr("Edit PDF annotation", "编辑 PDF 标注") : tr("New PDF annotation", "新建 PDF 标注"));
-    contentEl.addClass("pmn-editor");
+  open(): void {
+    const title = this.deleteMark ? tr("Edit PDF annotation", "编辑 PDF 标注") : tr("New PDF annotation", "新建 PDF 标注");
+    const contentEl = this.doc.body.createDiv({ cls: "pmn-editor", attr: { role: "dialog", "aria-label": title } });
+    this.contentEl = contentEl;
+    const { mark } = this;
+    const header = contentEl.createDiv("pmn-editor-header");
+    header.createEl("strong", { text: title });
+    iconButton(header, "x", tr("Close", "关闭"), () => this.close());
     if (mark.quote) contentEl.createEl("blockquote", { text: mark.quote, cls: "pmn-quote" });
     const controls = contentEl.createDiv("pmn-editor-controls");
     const colorLabel = controls.createEl("label", { text: mark.kind === "rectangle" ? tr("Border color", "边框颜色") : tr("Annotation color", "标注颜色") });
     const color = colorLabel.createEl("input", { attr: { type: "color", value: mark.color } });
+    const palette = controls.createDiv("pmn-editor-palette");
+    const presets = mark.kind === "rectangle"
+      ? [...colors, { hex: "#ff8585", label: () => tr("Red", "红色") }, { hex: "#086ddd", label: () => tr("Deep blue", "深蓝色") }]
+      : colors;
+    const swatches = presets.map(({ hex, label }) => {
+      const button = iconButton(palette, "circle", label(), () => {
+        color.value = hex;
+        updateSwatches();
+      });
+      button.addClass("pmn-swatch");
+      button.style.setProperty("--pmn-color", hex);
+      return { button, hex };
+    });
+    const updateSwatches = () => {
+      for (const { button, hex } of swatches) button.setAttribute("aria-pressed", String(color.value === hex));
+    };
+    color.addEventListener("input", updateSwatches);
+    updateSwatches();
     let border: HTMLSelectElement | undefined;
+    let width: HTMLInputElement | undefined;
     let style: HTMLSelectElement | undefined;
     if (mark.kind === "rectangle") {
       const label = controls.createEl("label", { text: tr("Border", "边框样式") });
@@ -33,6 +56,10 @@ export class Editor extends Modal {
       border.createEl("option", { text: tr("Solid", "实线"), value: "solid" });
       border.createEl("option", { text: tr("Dashed", "虚线"), value: "dashed" });
       border.value = mark.border;
+      const widthLabel = controls.createEl("label", { text: tr("Width (pt)", "线宽（pt）") });
+      width = widthLabel.createEl("input", { attr: {
+        type: "number", required: "", min: "0.5", max: "12", step: "0.5", value: String(mark.borderWidth ?? defaultBorderWidth),
+      } });
     } else {
       const label = controls.createEl("label", { text: tr("Style", "标注样式") });
       style = label.createEl("select", { cls: "dropdown" });
@@ -61,40 +88,46 @@ export class Editor extends Modal {
     if (this.deleteMark) {
       const remove = this.deleteMark;
       buttons.addButton((button) => button.setButtonText(tr("Delete", "删除")).setWarning().onClick(() => {
-        new ConfirmDelete(this.app, () => commit(remove)).open();
+        if (confirm.hidden) {
+          confirm.hidden = false;
+          button.setButtonText(tr("Confirm deletion", "确认删除"));
+        } else {
+          void commit(remove);
+        }
       }));
     }
-    buttons.addButton((button) => button.setButtonText(tr("Cancel", "取消")).onClick(() => this.close()));
-    buttons.addButton((button) => button.setButtonText(tr("Save", "保存")).setCta().onClick(() => commit(() =>
-      this.saveMark({
+    const confirm = contentEl.createEl("p", { cls: "pmn-editor-confirm", text: tr("Delete this annotation?", "删除这条批注？") });
+    confirm.hidden = true;
+    const save = () => {
+      if (width && (!width.reportValidity() || !isBorderWidth(width.valueAsNumber))) {
+        width.focus();
+        return;
+      }
+      void commit(() => this.saveMark({
         ...mark,
         kind: isTextStyle(style?.value) ? style.value : mark.kind,
         note: note.value,
         color: color.value,
         border: border?.value === "dashed" ? "dashed" : "solid",
-      }),
-    )));
-    note.focus();
-  }
-
-  onClose(): void {
-    this.contentEl.empty();
-  }
-}
-
-class ConfirmDelete extends Modal {
-  constructor(app: App, private remove: () => Promise<void>) {
-    super(app);
-  }
-
-  onOpen(): void {
-    this.setTitle(tr("Delete annotation?", "删除这条标注？"));
-    new Setting(this.contentEl)
-      .addButton((button) => button.setButtonText(tr("Cancel", "取消")).onClick(() => this.close()))
-      .addButton((button) => button.setButtonText(tr("Delete", "删除")).setWarning().onClick(async () => {
-        this.close();
-        await this.remove();
+        borderWidth: width?.valueAsNumber,
       }));
+    };
+    buttons.addButton((button) => button.setButtonText(tr("Cancel", "取消")).onClick(() => this.close()));
+    buttons.addButton((button) => button.setButtonText(tr("Save", "保存")).setCta().onClick(save));
+    contentEl.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" || (event.key === "Enter" && (event.ctrlKey || event.metaKey))) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Escape") this.close();
+        else save();
+      }
+    });
+    note.focus({ preventScroll: true });
+  }
+
+  close(): void {
+    this.contentEl?.remove();
+    this.contentEl = undefined;
   }
 }
 
@@ -125,13 +158,11 @@ export class Sidebar extends ItemView {
 
   render(options: {
     title: string;
-    marks: SavedMark[];
+    marks: DisplayNote[];
     selected?: string;
-    showMargin: boolean;
-    toggleMargin: () => void;
-    jump: (mark: SavedMark) => void;
+    openSource: (note: ExternalNote) => void;
+    jump: (mark: DisplayNote) => void;
     edit: (mark: SavedMark) => void;
-    export: () => void;
   }): void {
     const { contentEl } = this;
     const previousSearch = contentEl.querySelector<HTMLInputElement>(".pmn-sidebar-search input");
@@ -152,10 +183,6 @@ export class Sidebar extends ItemView {
       cls: "pmn-sidebar-summary",
       text: options.marks.length + tr(options.marks.length === 1 ? " annotation" : " annotations", " 条批注"),
     });
-    const actions = header.createDiv("pmn-sidebar-actions");
-    const margin = iconButton(actions, "panels-right-bottom", tr("Show notes in the page margin", "显示页边笔记"), options.toggleMargin);
-    margin.setAttribute("aria-pressed", String(options.showMargin));
-    if (options.marks.length) iconButton(actions, "download", tr("Export annotated PDF", "导出带标注的 PDF"), options.export);
     if (!options.marks.length) {
       contentEl.createEl("p", { cls: "pmn-empty", text: tr("Select text or draw a rectangle in the PDF to add an annotation.", "选中文字或绘制矩形来添加标注。") });
       return;
@@ -183,14 +210,18 @@ export class Sidebar extends ItemView {
       card.style.setProperty("--pmn-color", mark.color);
       card.toggleClass("is-selected", mark.id === options.selected);
       const row = card.createDiv("pmn-sidebar-row");
-      const link = row.createEl("button", { cls: "pmn-jump", text: annotationLabel(mark.kind) });
+      const link = row.createEl("button", { cls: "pmn-jump", text: "sourceLine" in mark ? mark.file.basename : annotationLabel(mark.kind) });
       link.addEventListener("click", () => options.jump(mark));
       const actions = row.createDiv("pmn-sidebar-actions");
-      iconButton(actions, "link", tr("Copy annotation block link", "复制批注块链接"), () =>
-        copyText(actions, blockLink(mark), tr("Annotation link copied", "已复制批注链接")),
-      );
-      const cite = iconButton(actions, "quote", tr("Copy PDF citation", "复制 PDF 引用"), () => citationMenu(cite, mark));
-      iconButton(actions, "pencil", tr("Edit annotation", "编辑标注"), () => options.edit(mark));
+      if ("sourceLine" in mark) {
+        iconButton(actions, "external-link", tr("Open source note", "打开引用笔记"), () => options.openSource(mark));
+      } else {
+        iconButton(actions, "link", tr("Copy annotation block link", "复制批注块链接"), () =>
+          copyText(actions, blockLink(mark), tr("Annotation link copied", "已复制批注链接")),
+        );
+        const cite = iconButton(actions, "quote", tr("Copy PDF citation", "复制 PDF 引用"), () => citationMenu(cite, mark));
+        iconButton(actions, "pencil", tr("Edit annotation", "编辑标注"), () => options.edit(mark));
+      }
       labels.push({ group, card, text: [pageTitle, link.textContent, mark.note, mark.quote].join(" ").toLocaleLowerCase() });
       if (mark.note.trim()) {
         const body = card.createDiv("pmn-sidebar-body markdown-rendered");
@@ -226,4 +257,31 @@ export class Sidebar extends ItemView {
     }
     contentEl.scrollTop = scroll;
   }
+}
+
+export function chooseExternalNotes(app: App, count: number, hasLocal: boolean): Promise<boolean | undefined> {
+  return new Promise((resolve) => {
+    class ExportChoice extends Modal {
+      private choice?: boolean;
+      onOpen(): void {
+        this.setTitle(tr("Export annotated PDF", "导出带标注的 PDF"));
+        this.contentEl.createEl("p", { text: tr(
+          "Include " + count + " external Markdown notes?",
+          "是否包含 " + count + " 条外部 Markdown 引用笔记？",
+        ) });
+        const actions = new Setting(this.contentEl);
+        actions.addButton((button) => button.setButtonText(tr("Cancel", "取消")).onClick(() => this.close()));
+        if (hasLocal) actions.addButton((button) => button.setButtonText(tr("Only plugin annotations", "仅本插件批注")).onClick(() => {
+          this.choice = false;
+          this.close();
+        }));
+        actions.addButton((button) => button.setButtonText(tr("Include external notes", "包含外部笔记")).setCta().onClick(() => {
+          this.choice = true;
+          this.close();
+        }));
+      }
+      onClose(): void { resolve(this.choice); }
+    }
+    new ExportChoice(app).open();
+  });
 }

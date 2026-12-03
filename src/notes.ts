@@ -6,12 +6,19 @@ const suffix = ".annotations.md";
 export type Rect = [number, number, number, number];
 export type TextSelection = [startIndex: number, startOffset: number, endIndex: number, endOffset: number];
 export type Area = { page: number; rects: Rect[]; selection?: TextSelection };
+export const defaultBorderWidth = 2;
+
+export function isBorderWidth(value: unknown): value is number {
+  return typeof value === "number" && value >= 0.5 && value <= 12;
+}
+
 export type Mark = {
   pdf: string;
   kind: TextStyle | "rectangle";
   areas: Area[];
   color: string;
   border: "solid" | "dashed";
+  borderWidth?: number;
   quote: string;
   note: string;
 };
@@ -70,14 +77,14 @@ function decodeMark(metadata: string, pdf: string, note: string): Mark | undefin
   }
   if (!isObject(fields)) return;
 
-  const { kind, areas, color, border, quote } = fields;
+  const { kind, areas, color, border, borderWidth, quote } = fields;
   if ((!isTextStyle(kind) && kind !== "rectangle") || !Array.isArray(areas)
     || !areas.length || !areas.every(isArea) || typeof color !== "string"
     || !/^#[\da-f]{6}$/i.test(color) || (border !== "solid" && border !== "dashed")
     || typeof quote !== "string") return;
 
   if (kind === "rectangle" && (areas.length !== 1 || areas[0].rects.length !== 1)) return;
-  return { pdf, kind, areas, color, border, quote, note };
+  return { pdf, kind, areas, color, border, borderWidth: isBorderWidth(borderWidth) ? borderWidth : undefined, quote, note };
 }
 
 function blocks(raw: string, header: Header): Block[] {
@@ -104,8 +111,8 @@ function caption(mark: Mark, id: string): string {
 }
 
 function encodeBlock(mark: Mark, id: string): string {
-  const { kind, areas, color, border, quote } = mark;
-  const metadata = JSON.stringify({ kind, areas, color, border, quote }).replaceAll("-->", "--\\u003e");
+  const { kind, areas, color, border, borderWidth, quote } = mark;
+  const metadata = JSON.stringify({ kind, areas, color, border, borderWidth, quote }).replaceAll("-->", "--\\u003e");
   return [
     "<!-- pmn:" + id + " " + metadata + " -->",
     caption(mark, id),

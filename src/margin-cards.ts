@@ -1,11 +1,11 @@
 import { App, Component, MarkdownRenderer, setIcon, setTooltip } from "obsidian";
 import { iconButton } from "./controls";
 import { tr } from "./locale";
-import { SavedMark } from "./notes";
+import type { DisplayNote } from "./citations";
 
 type Side = "left" | "right";
 type Box = { left: number; right: number; top: number; bottom: number };
-export type MarginAnchor = { mark: SavedMark; anchor: Box };
+export type MarginAnchor = { mark: DisplayNote; anchor: Box };
 
 type Lane = { side: Side; width: number; items: MarginAnchor[]; next: number };
 type Options = {
@@ -15,7 +15,7 @@ type Options = {
   room: Record<Side, number>;
   selectedId?: string;
   expanded: { key?: string };
-  edit: (mark: SavedMark) => void;
+  edit: (mark: DisplayNote) => void;
   openList: () => void;
 };
 
@@ -63,7 +63,8 @@ function renderLane(layer: HTMLElement, connectors: SVGSVGElement, lane: Lane, o
     const header = card.createDiv("pmn-margin-header");
     header.createSpan({ cls: "pmn-margin-page", text: tr("p. " + options.page, "第 " + options.page + " 页") });
     const edit = () => options.edit(mark);
-    iconButton(header, "pencil", tr("Edit annotation", "编辑批注"), edit);
+    if ("sourceLine" in mark) iconButton(header, "external-link", tr("Open source note", "打开引用笔记"), edit);
+    else iconButton(header, "pencil", tr("Edit annotation", "编辑批注"), edit);
     const body = card.createDiv("pmn-margin-body markdown-rendered");
     const key = options.page + ":" + mark.id;
     const expansion = iconButton(card, "ellipsis", tr("Expand note", "展开笔记"), () => {

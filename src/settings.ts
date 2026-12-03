@@ -6,6 +6,7 @@ export const defaultAnnotationFolder = "PDF Annotations";
 export type Preferences = {
   annotationFolder: string;
   showMargin: boolean;
+  showExternalNotes: boolean;
 };
 
 export function annotationFolderPath(value: unknown): string | undefined {
@@ -23,6 +24,7 @@ export class AnnotationSettings extends PluginSettingTab {
     plugin: Plugin,
     private getFolder: () => string,
     private moveTo: (path: string) => Promise<number>,
+    private externalNotes: { get: () => boolean; set: (value: boolean) => Promise<void> },
   ) {
     super(app, plugin);
   }
@@ -30,6 +32,17 @@ export class AnnotationSettings extends PluginSettingTab {
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
+    new Setting(containerEl)
+      .setName(tr("Show notes from Markdown citations", "显示 Markdown 引用笔记"))
+      .setDesc(tr("Show notes from quotes and callouts alongside saved PDF annotations.", "在页边和批注列表中显示外部 Markdown 的引用和 Callout 笔记。"))
+      .addToggle((toggle) => toggle.setValue(this.externalNotes.get()).onChange(async (value) => {
+        try {
+          await this.externalNotes.set(value);
+        } catch (error) {
+          toggle.setValue(this.externalNotes.get());
+          new Notice(error instanceof Error ? error.message : String(error));
+        }
+      }));
     const control = new Setting(containerEl)
       .setName(tr("Annotation folder", "批注目录"))
       .setDesc(tr(

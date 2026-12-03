@@ -1,6 +1,6 @@
 import { tr } from "./locale";
 import { PDFDocument, PDFHexString, PDFName, PDFNumber } from "pdf-lib";
-import { Mark } from "./notes";
+import { defaultBorderWidth, Mark } from "./notes";
 import { quadPoints, textMarkBounds } from "./markup";
 
 const number = (value: number) => PDFNumber.of(value).toString();
@@ -31,7 +31,7 @@ export async function annotatedPdf(bytes: ArrayBuffer, marks: Mark[]): Promise<U
       }
       const width = right - left;
       const height = top - bottom;
-      const stroke = Math.min(2, width / 3, height / 3);
+      const stroke = Math.min(mark.borderWidth ?? defaultBorderWidth, width / 3, height / 3);
       const rgb = color.map(number).join(" ");
       const rotation = page.getRotation().angle;
       const boxes = area.rects.map((rect) => {

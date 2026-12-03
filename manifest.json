@@ -1,7 +1,7 @@
 {
   "id": "pdf-margin-notes",
   "name": "PDF Margin Notes",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "minAppVersion": "1.11.0",
   "description": "Highlight PDF text, draw rectangles, and sync editable margin notes as Markdown.",
   "author": "lishuliang",

@@ -5,6 +5,10 @@ type LinkLeaf = WorkspaceLeaf & {
   openLinkText(linktext: string, sourcePath: string, state?: OpenViewState): Promise<void>;
 };
 
+export function openPdfLinkInLeaf(leaf: WorkspaceLeaf, linktext: string, sourcePath: string, state?: OpenViewState): Promise<void> {
+  return (leaf as LinkLeaf).openLinkText(linktext, sourcePath, state);
+}
+
 export function installPdfLinkRouting(app: App): () => void {
   const { workspace } = app;
   const original = workspace.openLinkText;
@@ -25,7 +29,7 @@ export function installPdfLinkRouting(app: App): () => void {
         const target = same ?? (others[0]
           ? addTab.call(workspace, others[0].parent, -1)
           : workspace.createLeafBySplit(source, "vertical", true));
-        await (target as LinkLeaf).openLinkText(linktext, sourcePath, viewState);
+        await openPdfLinkInLeaf(target, linktext, sourcePath, viewState);
         if (viewState?.active !== false) await workspace.revealLeaf(target);
         return;
       }

@@ -1,10 +1,10 @@
 import { App, Component, MarkdownRenderer } from "obsidian";
 import { tr } from "./locale";
-import { SavedMark } from "./notes";
+import type { DisplayNote } from "./citations";
 
 export class NotePreview {
   private win: Window;
-  private mark?: SavedMark;
+  private mark?: DisplayNote;
   private element?: HTMLElement;
   private component?: Component;
   private showTimer = 0;
@@ -14,7 +14,7 @@ export class NotePreview {
     this.win = root.win;
   }
 
-  enter(mark: SavedMark, anchor: DOMRect): void {
+  enter(mark: DisplayNote, anchor: DOMRect): void {
     this.win.clearTimeout(this.hideTimer);
     this.hideTimer = 0;
     if (this.mark?.id === mark.id && this.mark.note === mark.note) return;
@@ -43,7 +43,7 @@ export class NotePreview {
     this.element = undefined;
   }
 
-  private open(mark: SavedMark, anchor: DOMRect): void {
+  private open(mark: DisplayNote, anchor: DOMRect): void {
     if (!this.root.isConnected) return;
     const element = this.root.doc.body.createDiv({
       cls: "pmn-note-preview markdown-rendered",
