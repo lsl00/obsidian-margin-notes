@@ -1,4 +1,5 @@
 import { App, CachedMetadata, Menu, Notice, parseLinktext, ReferenceCache, TFile } from "obsidian";
+import { iconButton } from "./controls";
 import { quotedNote, QuotedNote } from "./external-quotes";
 import { tr } from "./locale";
 import { Area, isRect, isTextSelection, Mark, Rect, SavedMark, TextSelection } from "./notes";
@@ -186,6 +187,24 @@ export function copyText(element: HTMLElement, text: string, success: string, co
 
 export function copyCitation(element: HTMLElement, mark: Mark, format: Format, copied?: () => void): void {
   copyText(element, formatCitation(mark, format), tr("PDF citation copied", "已复制 PDF 引用"), copied);
+}
+
+export function rectangleLinkButton(parent: HTMLElement, mark: Mark, getColor = () => mark.color): void {
+  if (mark.kind !== "rectangle") return;
+  iconButton(parent, "scan-line", tr("Copy rectangle coordinate link", "复制矩形坐标链接"), () =>
+    copyText(parent, sourceLinks({ ...mark, color: getColor() }), tr("Rectangle link copied", "已复制矩形坐标链接")),
+  );
+}
+
+export function renderReferenceList(parent: HTMLElement, sources: Backlink[], open: (source: Backlink) => void): HTMLDetailsElement {
+  const details = parent.createEl("details", { cls: "pmn-reference-list" });
+  details.createEl("summary", { text: tr("Cited by " + sources.length, "引用来源（" + sources.length + "）") });
+  for (const source of sources) {
+    const link = details.createEl("button", { cls: "pmn-jump", text: source.file.basename, attr: { title: source.file.path, type: "button" } });
+    link.addEventListener("click", () => open(source));
+    if (source.excerpt) details.createEl("p", { text: source.excerpt });
+  }
+  return details;
 }
 
 export function citationMenu(button: HTMLElement, mark: Mark): void {

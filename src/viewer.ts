@@ -1,6 +1,6 @@
 import { tr } from "./locale";
 import { App, Component, Menu, Notice, WorkspaceLeaf } from "obsidian";
-import { Backlink, citationFormats, colors, copyCitation, DisplayNote, ExternalNote } from "./citations";
+import { Backlink, citationFormats, colors, copyCitation, DisplayNote, ExternalNote, sourcesForMark } from "./citations";
 import { iconButton } from "./controls";
 import { MarginAnchor, renderPageCards } from "./margin-cards";
 import { textMarkBounds, textStyles, TextStyle } from "./markup";
@@ -189,6 +189,7 @@ export class Reader {
   private horizontalScroll = 0;
   private marginRendering = new Component();
   private expandedMargin: { key?: string } = {};
+  private expandedMarginSources = new Set<string>();
   private drag?: Drag;
   private events = ["pagesinit", "pagerendered", "textlayerrendered", "scalechanging", "rotationchanging", "pagechanging"];
 
@@ -266,6 +267,7 @@ export class Reader {
   ): void {
     if (this.filePath !== filePath) {
       this.expandedMargin.key = undefined;
+      this.expandedMarginSources.clear();
       this.notePreview.clear();
       this.setDrawing(false);
       this.hideSelection();
@@ -497,7 +499,10 @@ export class Reader {
             if (mark.kind === "highlight") painted.add(rect.join(","));
           }
         }
-        if (anchor && mark.note.trim()) cards.push({ mark, anchor });
+        if (anchor && this.showMargin) {
+          const sources = sourcesForMark(mark, this.backlinks);
+          if (mark.note.trim() || sources.length) cards.push({ mark, anchor, sources });
+        }
       }
 
       const cardIds = new Set<string>();
@@ -525,6 +530,7 @@ export class Reader {
           app: this.app, component: this.marginRendering, page: number,
           side, maxWidth: marginWidth, room: { left: origin.left - scrollerLeft, right: scrollerRight - origin.right },
           selectedId: this.selectedId, expanded: this.expandedMargin,
+          expandedSources: this.expandedMarginSources, openReference: this.callbacks.openBacklink,
           edit: (note) => {
             if ("sourceLine" in note) this.callbacks.openBacklink({
               file: note.file, line: note.sourceLine, page: number, color: note.color,
@@ -749,7 +755,7 @@ export class Reader {
         ? (tagged ? this.backlinks.find((item) => item.external?.id === id) : hits.find((hit) => hit.backlink?.external)?.backlink)?.external
         : undefined;
       const mark = local ?? external;
-      if (mark?.note.trim()) {
+      if (mark?.note.trim() && !element?.closest("button, .pmn-reference-list")) {
         const card = tagged?.matches(".pmn-margin-note") ? tagged : undefined;
         this.notePreview.enter(mark, card?.getBoundingClientRect() ?? new DOMRect(hover.clientX, hover.clientY));
       } else {

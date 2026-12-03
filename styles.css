@@ -1,4 +1,4 @@
-.pmn-toolbar, .pmn-sidebar-actions, .pmn-sidebar-row, .pmn-editor-controls {
+.pmn-toolbar, .pmn-sidebar-actions, .pmn-sidebar-row, .pmn-editor-controls, .pmn-note-actions {
   display: flex;
   align-items: center;
   gap: var(--size-4-1);
@@ -182,7 +182,7 @@
 .pmn-margin-body :is(p, ul, ol, blockquote) {
   margin-block: 0 5px;
 }
-.pmn-margin-body > :last-child {
+.pmn-margin-body > :last-child, .pmn-margin-body > .markdown-rendered > :last-child {
   margin-bottom: 0;
 }
 .pmn-margin-note.has-overflow:not(.is-expanded)::after {
@@ -472,6 +472,7 @@ button.pmn-sidebar-quote {
 
 .pmn-reference-list { margin-block-start: var(--size-4-2); }
 .pmn-reference-list summary { cursor: pointer; color: var(--text-muted); }
+.pmn-margin-body .pmn-reference-list { margin: 0 0 5px; }
 .pmn-reference-list button { display: block; }
 .pmn-reference-list p {
   margin: 2px 0 6px;

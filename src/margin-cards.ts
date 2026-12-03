@@ -1,11 +1,11 @@
 import { App, Component, MarkdownRenderer, setIcon, setTooltip } from "obsidian";
 import { iconButton } from "./controls";
 import { tr } from "./locale";
-import type { DisplayNote } from "./citations";
+import { rectangleLinkButton, renderReferenceList, type Backlink, type DisplayNote } from "./citations";
 
 type Side = "left" | "right";
 type Box = { left: number; right: number; top: number; bottom: number };
-export type MarginAnchor = { mark: DisplayNote; anchor: Box };
+export type MarginAnchor = { mark: DisplayNote; anchor: Box; sources?: Backlink[] };
 
 type Lane = { side: Side; width: number; items: MarginAnchor[]; next: number };
 type Options = {
@@ -17,7 +17,9 @@ type Options = {
   room: Record<Side, number>;
   selectedId?: string;
   expanded: { key?: string };
+  expandedSources: Set<string>;
   edit: (mark: DisplayNote) => void;
+  openReference: (reference: Backlink) => void;
   openList: () => void;
 };
 
@@ -58,33 +60,55 @@ function renderLane(layer: HTMLElement, connectors: SVGSVGElement, lane: Lane, o
   const lines = layer.doc.createElementNS(svgNamespace, "g");
   connectors.append(lines);
   const pending: Promise<void>[] = [];
-  const cards = lane.items.map(({ mark, anchor }) => {
+  const cards = lane.items.map(({ mark, anchor, sources }) => {
     const card = rail.createDiv({ cls: "pmn-margin-note", attr: { "data-pmn-note-id": mark.id } });
     card.style.setProperty("--pmn-color", mark.color);
     card.toggleClass("is-selected", options.selectedId === mark.id);
     const header = card.createDiv("pmn-margin-header");
     header.createSpan({ cls: "pmn-margin-page", text: tr("p. " + options.page, "第 " + options.page + " 页") });
     const edit = () => options.edit(mark);
-    if ("sourceLine" in mark) iconButton(header, "external-link", tr("Open source note", "打开引用笔记"), edit);
-    else iconButton(header, "pencil", tr("Edit annotation", "编辑批注"), edit);
-    const body = card.createDiv("pmn-margin-body markdown-rendered");
+    const actions = header.createDiv("pmn-note-actions");
+    if ("sourceLine" in mark) iconButton(actions, "external-link", tr("Open source note", "打开引用笔记"), edit);
+    else {
+      rectangleLinkButton(actions, mark);
+      iconButton(actions, "pencil", tr("Edit annotation", "编辑批注"), edit);
+    }
+    const body = card.createDiv("pmn-margin-body");
     const key = options.page + ":" + mark.id;
-    const expansion = iconButton(card, "ellipsis", tr("Expand note", "展开笔记"), () => {
-      const expanded = options.expanded.key === key;
+    const expand = (expanded: boolean) => {
       const previous = layer.closest(".pdfViewer")?.querySelector<HTMLElement>(".pmn-margin-note.is-expanded");
       if (previous && previous !== card) setExpanded(previous, false);
-      options.expanded.key = expanded ? undefined : key;
-      setExpanded(card, !expanded);
-    });
+      options.expanded.key = expanded ? key : undefined;
+      setExpanded(card, expanded);
+    };
+    if (sources?.length) {
+      const details = renderReferenceList(body, sources, options.openReference);
+      const remember = () => {
+        if (!details.isConnected || details.open === options.expandedSources.has(key)) return;
+        if (details.open) {
+          options.expandedSources.add(key);
+          expand(true);
+        } else {
+          options.expandedSources.delete(key);
+        }
+        position();
+      };
+      details.open = options.expandedSources.has(key);
+      details.addEventListener("toggle", remember);
+    }
+    const expansion = iconButton(card, "ellipsis", tr("Expand note", "展开笔记"), () => expand(options.expanded.key !== key));
     expansion.addClass("pmn-margin-expand");
     expansion.setAttribute("aria-expanded", "false");
     expansion.hidden = true;
     card.addEventListener("click", (event) => {
       const element = event.target as Element;
-      if (!element.closest("a, button, input, iframe") && card.win.getSelection()?.isCollapsed !== false) edit();
+      if (!element.closest("a, button, input, iframe, .pmn-reference-list") && card.win.getSelection()?.isCollapsed !== false) edit();
     });
-    pending.push(MarkdownRenderer.render(options.app, mark.note, body, mark.file.path, options.component)
-      .catch(() => { body.textContent = mark.note; }));
+    if (mark.note.trim()) {
+      const rendered = body.createDiv("markdown-rendered");
+      pending.push(MarkdownRenderer.render(options.app, mark.note, rendered, mark.file.path, options.component)
+        .catch(() => { rendered.textContent = mark.note; }));
+    }
     return { card, body, expansion, mark, anchor, key };
   });
 

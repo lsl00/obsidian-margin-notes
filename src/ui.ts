@@ -1,6 +1,6 @@
 import { tr } from "./locale";
 import { App, Component, ItemView, MarkdownRenderer, Modal, Notice, Setting, WorkspaceLeaf } from "obsidian";
-import { Backlink, citationMenu, colors, copyText, DisplayNote, ExternalNote } from "./citations";
+import { Backlink, citationMenu, colors, copyText, DisplayNote, ExternalNote, rectangleLinkButton, renderReferenceList } from "./citations";
 import { annotationLabel, defaultStrikeoutWidth, isTextStyle, textStyles } from "./markup";
 import { blockLink, defaultBorderWidth, isBorderWidth, Mark, SavedMark } from "./notes";
 import { iconButton } from "./controls";
@@ -24,11 +24,13 @@ export class Editor {
     const { mark } = this;
     const header = contentEl.createDiv("pmn-editor-header");
     header.createEl("strong", { text: title });
-    iconButton(header, "x", tr("Close", "关闭"), () => this.close());
+    const headerActions = header.createDiv("pmn-note-actions");
     if (mark.quote) contentEl.createEl("blockquote", { text: mark.quote, cls: "pmn-quote" });
     const controls = contentEl.createDiv("pmn-editor-controls");
     const colorLabel = controls.createEl("label", { text: mark.kind === "rectangle" ? tr("Border color", "边框颜色") : tr("Annotation color", "标注颜色") });
     const color = colorLabel.createEl("input", { attr: { type: "color", value: mark.color } });
+    rectangleLinkButton(headerActions, mark, () => color.value);
+    iconButton(headerActions, "x", tr("Close", "关闭"), () => this.close());
     const palette = controls.createDiv("pmn-editor-palette");
     const presets = mark.kind === "rectangle"
       ? [...colors, { hex: "#ff8585", label: () => tr("Red", "红色") }, { hex: "#086ddd", label: () => tr("Deep blue", "深蓝色") }]
@@ -228,6 +230,7 @@ export class Sidebar extends ItemView {
           copyText(actions, blockLink(mark), tr("Annotation link copied", "已复制批注链接")),
         );
         const cite = iconButton(actions, "quote", tr("Copy PDF citation", "复制 PDF 引用"), () => citationMenu(cite, mark));
+        rectangleLinkButton(actions, mark);
         iconButton(actions, "pencil", tr("Edit annotation", "编辑标注"), () => options.edit(mark));
       }
       labels.push({ group, card, text: [pageTitle, link.textContent, mark.note, mark.quote].join(" ").toLocaleLowerCase() });
@@ -245,18 +248,12 @@ export class Sidebar extends ItemView {
       if (!("sourceLine" in mark)) {
         const sources = options.sources(mark);
         if (sources.length) {
-          const details = card.createEl("details", { cls: "pmn-reference-list" });
+          const details = renderReferenceList(card, sources, options.openReference);
           details.open = this.expandedSources.has(mark.id);
           details.addEventListener("toggle", () => {
             if (details.open) this.expandedSources.add(mark.id);
             else this.expandedSources.delete(mark.id);
           });
-          details.createEl("summary", { text: tr("Cited by " + sources.length, "引用来源（" + sources.length + "）") });
-          for (const source of sources) {
-            const link = details.createEl("button", { cls: "pmn-jump", text: source.file.basename, attr: { title: source.file.path } });
-            link.addEventListener("click", () => options.openReference(source));
-            if (source.excerpt) details.createEl("p", { text: source.excerpt });
-          }
         }
       }
     }
