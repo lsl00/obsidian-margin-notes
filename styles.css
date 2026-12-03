@@ -80,6 +80,19 @@
 .pmn-margin {
   inset-block: 0;
 }
+.pmn-margin-divider {
+  position: absolute;
+  z-index: 6;
+  width: 9px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+  touch-action: none;
+  background: linear-gradient(var(--background-modifier-border), var(--background-modifier-border)) center / 1px 100% no-repeat;
+}
+.pmn-margin-divider:is(:hover, :focus-visible, :active) {
+  background-size: 3px 100%;
+  background-image: linear-gradient(var(--interactive-accent), var(--interactive-accent));
+}
 .pmn-margin.is-right { left: calc(100% + 9px); }
 .pmn-margin.is-left { right: calc(100% + 9px); }
 
@@ -448,6 +461,24 @@ button.pmn-sidebar-quote {
 }
 .pmn-note-preview > :first-child { margin-top: 0; }
 .pmn-note-preview > :last-child { margin-bottom: 0; }
+.pmn-note-preview.pmn-rectangle-preview {
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  max-height: none;
+  padding: 7px;
+  pointer-events: none;
+}
+.pmn-rectangle-preview canvas { display: block; }
+
+.pmn-reference-list { margin-block-start: var(--size-4-2); }
+.pmn-reference-list summary { cursor: pointer; color: var(--text-muted); }
+.pmn-reference-list button { display: block; }
+.pmn-reference-list p {
+  margin: 2px 0 6px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
 
 .pmn-editor {
   position: fixed;

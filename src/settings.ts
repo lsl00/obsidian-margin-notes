@@ -1,9 +1,29 @@
 import { App, normalizePath, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
 import { tr } from "./locale";
+import { isBorderWidth, type Mark } from "./notes";
+import { textStyles } from "./markup";
 
 export const defaultAnnotationFolder = "PDF Annotations";
 
 export type MarginLayout = "both" | "left" | "right";
+export type MarkStyles = Partial<Record<Mark["kind"], Pick<Mark, "color" | "border" | "borderWidth">>>;
+
+export function readMarkStyles(value: unknown): MarkStyles {
+  const styles: MarkStyles = {};
+  if (!value || typeof value !== "object") return styles;
+  for (const kind of ["rectangle", ...textStyles.map(({ kind }) => kind)] as const) {
+    const style = (value as Record<string, unknown>)[kind];
+    if (!style || typeof style !== "object" || !("color" in style)
+      || typeof style.color !== "string" || !/^#[\da-f]{6}$/i.test(style.color)) continue;
+    styles[kind] = {
+      color: style.color,
+      border: kind === "rectangle" && "border" in style && style.border === "dashed" ? "dashed" : "solid",
+      borderWidth: (kind === "rectangle" || kind === "strikeout") && "borderWidth" in style
+        && isBorderWidth(style.borderWidth) ? style.borderWidth : undefined,
+    };
+  }
+  return styles;
+}
 
 export function marginLayoutOptions(): Record<MarginLayout, string> {
   return {
@@ -18,6 +38,8 @@ export type Preferences = {
   showMargin: boolean;
   marginLayout: MarginLayout;
   showExternalNotes: boolean;
+  fitMarginWidth?: number;
+  markStyles?: MarkStyles;
 };
 
 export function annotationFolderPath(value: unknown): string | undefined {

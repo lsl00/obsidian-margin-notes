@@ -1,10 +1,11 @@
 import { tr } from "./locale";
 import { FileView, Notice, Plugin, TFile, WorkspaceLeaf } from "obsidian";
-import { Backlink, Backlinks, referencedNotes } from "./citations";
+import { Backlink, Backlinks, referencedNotes, sourcesForMark } from "./citations";
 import { annotatedPdf, downloadPdf } from "./export";
 import { Mark, Notes, SavedMark } from "./notes";
 import { installPdfLinkRouting, openPdfLinkInLeaf } from "./pdf-links";
-import { annotationFolderPath, AnnotationSettings, defaultAnnotationFolder, MarginLayout, Preferences } from "./settings";
+import { installRectanglePreviews } from "./rectangle-preview";
+import { annotationFolderPath, AnnotationSettings, defaultAnnotationFolder, MarginLayout, Preferences, readMarkStyles } from "./settings";
 import { chooseExternalNotes, Editor, Sidebar, sidebarType } from "./ui";
 import { Reader } from "./viewer";
 
@@ -26,6 +27,9 @@ export default class PdfMarginNotes extends Plugin {
       showMargin: previous?.showMargin !== false,
       marginLayout: previous?.marginLayout === "left" || previous?.marginLayout === "right" ? previous.marginLayout : "both",
       showExternalNotes: previous?.showExternalNotes === true,
+      fitMarginWidth: typeof previous?.fitMarginWidth === "number" && Number.isFinite(previous.fitMarginWidth)
+        ? Math.max(144, Math.min(480, previous.fitMarginWidth)) : undefined,
+      markStyles: readMarkStyles(previous?.markStyles),
     };
     this.notes = new Notes(this.app, this.preferences.annotationFolder, this.scheduleRefresh);
     this.addSettingTab(new AnnotationSettings(this.app, this,
@@ -38,6 +42,7 @@ export default class PdfMarginNotes extends Plugin {
     this.registerView(sidebarType, (leaf) => new Sidebar(leaf, this.scheduleRefresh));
     const { vault, workspace } = this.app;
     this.register(installPdfLinkRouting(this.app));
+    installRectanglePreviews(this, this.notes);
 
     this.registerEvent(vault.on("create", (file) => {
       if (file instanceof TFile && this.notes.managesPath(file.path)) void this.notes.read(file).catch(this.report);
@@ -155,6 +160,7 @@ export default class PdfMarginNotes extends Plugin {
           activate: () => { this.currentLeaf = leaf; },
           toggleMargin: () => void this.updatePreferences(({ showMargin }) => ({ showMargin: !showMargin })).catch(this.report),
           setMarginLayout: (layout) => void this.setMarginLayout(layout).catch(this.report),
+          setFitMarginWidth: (fitMarginWidth) => void this.updatePreferences(() => ({ fitMarginWidth })).catch(this.report),
           toggleExternalNotes: () => void this.updatePreferences(({ showExternalNotes }) => ({ showExternalNotes: !showExternalNotes })).catch(this.report),
           export: () => {
             this.currentLeaf = leaf;
@@ -175,7 +181,8 @@ export default class PdfMarginNotes extends Plugin {
     }
     const file = this.fileOf(this.currentLeaf);
     const marks = file ? this.notes.forPdf(file.path) : [];
-    const citations = file && this.preferences.showExternalNotes ? referencedNotes(this.backlinks.forPdf(file, marks)) : [];
+    const backlinks = file ? this.backlinks.forPdf(file, marks) : [];
+    const citations = this.preferences.showExternalNotes ? referencedNotes(backlinks) : [];
     const displayed = [...marks, ...citations].sort((a, b) => a.areas[0].page - b.areas[0].page);
     for (const leaf of workspace.getLeavesOfType(sidebarType)) {
       if (!(leaf.view instanceof Sidebar)) continue;
@@ -183,6 +190,8 @@ export default class PdfMarginNotes extends Plugin {
         title: file?.basename ?? "",
         marks: displayed,
         selected: this.selected,
+        sources: (mark) => sourcesForMark(mark, backlinks),
+        openReference: (reference) => void this.openBacklink(reference).catch(this.report),
         openSource: (note) => void this.openBacklink({ file: note.file, line: note.sourceLine }).catch(this.report),
         jump: (mark) => {
           if (this.currentLeaf) workspace.setActiveLeaf(this.currentLeaf, { focus: true });
@@ -235,6 +244,13 @@ export default class PdfMarginNotes extends Plugin {
   private async save(mark: Mark, existing?: SavedMark): Promise<void> {
     this.selected = await this.notes.save(mark, existing);
     this.scheduleRefresh();
+    const { kind, color, border, borderWidth } = mark;
+    if (!existing || kind !== existing.kind || color !== existing.color
+      || border !== existing.border || borderWidth !== existing.borderWidth) {
+      void this.updatePreferences(({ markStyles }) => ({
+        markStyles: { ...markStyles, [kind]: { color, border, borderWidth } },
+      })).catch(this.report);
+    }
   }
 
   private async openBacklink({ file, line }: Pick<Backlink, "file" | "line">): Promise<void> {

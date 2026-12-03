@@ -1,6 +1,6 @@
 import { tr } from "./locale";
 import { App, Component, ItemView, MarkdownRenderer, Modal, Notice, Setting, WorkspaceLeaf } from "obsidian";
-import { citationMenu, colors, copyText, DisplayNote, ExternalNote } from "./citations";
+import { Backlink, citationMenu, colors, copyText, DisplayNote, ExternalNote } from "./citations";
 import { annotationLabel, defaultStrikeoutWidth, isTextStyle, textStyles } from "./markup";
 import { blockLink, defaultBorderWidth, isBorderWidth, Mark, SavedMark } from "./notes";
 import { iconButton } from "./controls";
@@ -139,6 +139,7 @@ export class Editor {
 export class Sidebar extends ItemView {
   private rendering?: Component;
   private query = "";
+  private expandedSources = new Set<string>();
 
   constructor(leaf: WorkspaceLeaf, private refresh: () => void) {
     super(leaf);
@@ -165,6 +166,8 @@ export class Sidebar extends ItemView {
     title: string;
     marks: DisplayNote[];
     selected?: string;
+    sources: (mark: SavedMark) => Backlink[];
+    openReference: (reference: Backlink) => void;
     openSource: (note: ExternalNote) => void;
     jump: (mark: DisplayNote) => void;
     edit: (mark: SavedMark) => void;
@@ -238,6 +241,23 @@ export class Sidebar extends ItemView {
       if (mark.quote) {
         const quote = card.createEl("button", { cls: "pmn-sidebar-quote", text: mark.quote, attr: { title: mark.quote } });
         quote.addEventListener("click", () => options.jump(mark));
+      }
+      if (!("sourceLine" in mark)) {
+        const sources = options.sources(mark);
+        if (sources.length) {
+          const details = card.createEl("details", { cls: "pmn-reference-list" });
+          details.open = this.expandedSources.has(mark.id);
+          details.addEventListener("toggle", () => {
+            if (details.open) this.expandedSources.add(mark.id);
+            else this.expandedSources.delete(mark.id);
+          });
+          details.createEl("summary", { text: tr("Cited by " + sources.length, "引用来源（" + sources.length + "）") });
+          for (const source of sources) {
+            const link = details.createEl("button", { cls: "pmn-jump", text: source.file.basename, attr: { title: source.file.path } });
+            link.addEventListener("click", () => options.openReference(source));
+            if (source.excerpt) details.createEl("p", { text: source.excerpt });
+          }
+        }
       }
     }
     const noResults = contentEl.createEl("p", { cls: "pmn-empty", text: tr("No matching annotations.", "没有匹配的批注。") });

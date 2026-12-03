@@ -188,6 +188,13 @@ export class Notes {
         || a.id.localeCompare(b.id));
   }
 
+  findBlock(file: TFile, id: string): SavedMark | undefined {
+    const book = this.books.get(file);
+    const mark = book?.marks.find((item) => item.id === id);
+    const pdf = book && this.resolvePdf(book.source, file);
+    if (mark && pdf) return { ...mark, pdf: pdf.path };
+  }
+
   async read(file: TFile): Promise<void> {
     if (!this.managesPath(file.path)) {
       this.remove(file);

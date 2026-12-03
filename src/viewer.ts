@@ -6,7 +6,7 @@ import { MarginAnchor, renderPageCards } from "./margin-cards";
 import { textMarkBounds, textStyles, TextStyle } from "./markup";
 import { NotePreview } from "./note-preview";
 import { Area, defaultBorderWidth, isTextSelection, Mark, Rect, SavedMark, TextSelection } from "./notes";
-import { marginLayoutOptions, type MarginLayout, type Preferences } from "./settings";
+import { marginLayoutOptions, type MarginLayout, type MarkStyles, type Preferences } from "./settings";
 
 type Viewport = {
   width: number;
@@ -30,6 +30,9 @@ type PageView = {
 };
 type Viewer = {
   container: HTMLElement;
+  currentScale: number;
+  currentScaleValue: string;
+  currentPageNumber: number;
   pdfDocument?: ViewerPdf;
   getPageView(index: number): PageView | undefined;
   scrollPageIntoView(options: {
@@ -178,11 +181,16 @@ export class Reader {
   private drawing = false;
   private showMargin = true;
   private marginLayout: MarginLayout = "both";
+  private markStyles: MarkStyles = {};
+  private fitMarginWidth?: number;
+  private previousScale?: string;
+  private divider?: HTMLElement;
+  private resizingMargin?: { id: number; start: number; width: number; draft: number };
   private horizontalScroll = 0;
   private marginRendering = new Component();
   private expandedMargin: { key?: string } = {};
   private drag?: Drag;
-  private events = ["pagesinit", "pagerendered", "textlayerrendered", "scalechanging", "rotationchanging"];
+  private events = ["pagesinit", "pagerendered", "textlayerrendered", "scalechanging", "rotationchanging", "pagechanging"];
 
   constructor(
     private leaf: WorkspaceLeaf,
@@ -194,6 +202,7 @@ export class Reader {
       sidebar: () => void;
       toggleMargin: () => void;
       setMarginLayout: (layout: MarginLayout) => void;
+      setFitMarginWidth: (width?: number) => void;
       toggleExternalNotes: () => void;
       export: () => void;
       activate: () => void;
@@ -253,7 +262,7 @@ export class Reader {
   }
 
   setData(filePath: string, marks: SavedMark[], backlinks: Backlink[], selectedId: string | undefined,
-    { showMargin, marginLayout, showExternalNotes }: Preferences,
+    { showMargin, marginLayout, showExternalNotes, fitMarginWidth, markStyles }: Preferences,
   ): void {
     if (this.filePath !== filePath) {
       this.expandedMargin.key = undefined;
@@ -267,6 +276,8 @@ export class Reader {
     this.selectedId = selectedId;
     this.showMargin = showMargin;
     this.marginLayout = marginLayout;
+    this.markStyles = markStyles ?? {};
+    this.fitMarginWidth = fitMarginWidth;
     this.showExternalNotes = showExternalNotes;
     this.schedule();
   }
@@ -278,6 +289,7 @@ export class Reader {
   private bindViewer(viewer?: Viewer): void {
     if (this.viewer === viewer) return;
     if (this.viewer) {
+      this.clearMarginFit();
       this.viewer.container.removeAttribute("data-pmn-margin-side");
       this.resize.unobserve(this.viewer.container);
       for (const name of this.events) this.viewer.eventBus.off(name, this.schedule);
@@ -308,6 +320,12 @@ export class Reader {
         menu.addItem((item) => item.setTitle(labels[layout]).setChecked(layout === this.marginLayout)
           .onClick(() => this.callbacks.setMarginLayout(layout)));
       }
+      if (this.marginLayout !== "both") {
+        menu.addSeparator();
+        menu.addItem((item) => item.setTitle(tr("Fit PDF beside notes", "缩放 PDF 以容纳笔记"))
+          .setChecked(this.fitMarginWidth !== undefined)
+          .onClick(() => this.callbacks.setFitMarginWidth(this.fitMarginWidth === undefined ? 250 : undefined)));
+      }
       const bounds = layoutButton.getBoundingClientRect();
       menu.showAtPosition({ x: bounds.left, y: bounds.bottom }, layoutButton.doc);
     });
@@ -316,6 +334,86 @@ export class Reader {
     this.externalNotesButton = iconButton(this.toolbar, "quote", tr("Show notes from Markdown citations", "显示 Markdown 引用笔记"), this.callbacks.toggleExternalNotes);
     iconButton(this.toolbar, "download", tr("Export annotated PDF", "导出带标注的 PDF"), this.callbacks.export);
     iconButton(this.toolbar, "panel-right", tr("Open PDF notes", "打开 PDF 笔记"), this.callbacks.sidebar);
+  }
+
+  private clearMarginFit(): void {
+    this.divider?.remove();
+    this.divider = undefined;
+    this.resizingMargin = undefined;
+    const scale = this.previousScale;
+    this.previousScale = undefined;
+    if (scale && this.viewer?.pdfDocument) this.viewer.currentScaleValue = scale;
+  }
+
+  private fitMargin(side?: "left" | "right"): number | undefined {
+    const viewer = this.viewer!;
+    const container = viewer.container;
+    const parent = container.parentElement;
+    const page = viewer.getPageView(viewer.currentPageNumber - 1);
+    const maxWidth = Math.min(480, container.clientWidth - 200);
+    const requested = this.resizingMargin?.draft ?? this.fitMarginWidth;
+    if (!side || requested === undefined || !parent || !page || maxWidth < 144
+      || page.div.closest(".pdfPresentationMode, .scrollHorizontal, .scrollWrapped, .spread")) {
+      if (container.clientWidth > 0) this.clearMarginFit();
+      return;
+    }
+    const width = Math.max(144, Math.min(maxWidth, requested));
+    const lane = width + 20;
+    this.previousScale ??= viewer.currentScaleValue;
+    const pageWidth = page.viewport.width;
+    const target = container.clientWidth - lane - 12;
+    if (pageWidth > 0 && Math.abs(pageWidth - target) > 1) {
+      viewer.currentScale = viewer.currentScale * target / pageWidth;
+    }
+
+    if (!this.divider) {
+      const divider = parent.createDiv({ cls: "pmn-margin-divider", attr: {
+        role: "separator", tabindex: "0", "aria-orientation": "vertical",
+        "aria-label": tr("Resize page notes", "调整页边笔记宽度"),
+      } });
+      this.divider = divider;
+      divider.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
+        const current = Number(divider.getAttribute("aria-valuenow"));
+        this.resizingMargin = { id: event.pointerId, start: event.clientX, width: current, draft: current };
+        divider.setPointerCapture(event.pointerId);
+      });
+      divider.addEventListener("pointermove", (event) => {
+        const drag = this.resizingMargin;
+        if (!drag || drag.id !== event.pointerId) return;
+        const direction = divider.dataset.side === "left" ? 1 : -1;
+        drag.draft = drag.width + direction * (event.clientX - drag.start);
+        this.schedule();
+      });
+      divider.addEventListener("pointerup", (event) => {
+        if (this.resizingMargin?.id !== event.pointerId) return;
+        const drag = this.resizingMargin;
+        const direction = divider.dataset.side === "left" ? 1 : -1;
+        const width = drag.width + direction * (event.clientX - drag.start);
+        this.callbacks.setFitMarginWidth(Math.max(144, Math.min(Number(divider.getAttribute("aria-valuemax")), Math.round(width))));
+        this.resizingMargin = undefined;
+        this.schedule();
+      });
+      divider.addEventListener("lostpointercapture", () => {
+        this.resizingMargin = undefined;
+        this.schedule();
+      });
+      divider.addEventListener("keydown", (event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        const increase = event.key === (divider.dataset.side === "left" ? "ArrowRight" : "ArrowLeft");
+        const next = Number(divider.getAttribute("aria-valuenow")) + (increase ? 16 : -16);
+        this.callbacks.setFitMarginWidth(Math.max(144, Math.min(Number(divider.getAttribute("aria-valuemax")), next)));
+      });
+    }
+    this.divider.dataset.side = side;
+    this.divider.setAttrs({ "aria-valuemin": "144", "aria-valuemax": String(maxWidth), "aria-valuenow": String(width) });
+    this.divider.setCssProps({
+      top: container.offsetTop + "px", height: container.clientHeight + "px",
+      left: container.offsetLeft + (side === "left" ? lane : container.clientWidth - lane) + "px",
+    });
+    return width;
   }
 
   private render = (): void => {
@@ -329,6 +427,7 @@ export class Reader {
     } else {
       container.removeAttribute("data-pmn-margin-side");
     }
+    const marginWidth = this.fitMargin(side);
     this.setupToolbar();
     this.marginButton?.setAttribute("aria-pressed", String(this.showMargin));
     this.externalNotesButton?.setAttribute("aria-pressed", String(this.showExternalNotes));
@@ -424,7 +523,7 @@ export class Reader {
       if (this.showMargin && cards.length) {
         renderPageCards(layer, cards, {
           app: this.app, component: this.marginRendering, page: number,
-          side, room: { left: origin.left - scrollerLeft, right: scrollerRight - origin.right },
+          side, maxWidth: marginWidth, room: { left: origin.left - scrollerLeft, right: scrollerRight - origin.right },
           selectedId: this.selectedId, expanded: this.expandedMargin,
           edit: (note) => {
             if ("sourceLine" in note) this.callbacks.openBacklink({
@@ -486,7 +585,7 @@ export class Reader {
   highlight(): boolean {
     const selection = this.readSelection();
     if (!selection) return false;
-    this.finishSelection(selection.mark);
+    this.finishSelection({ ...selection.mark, ...this.markStyles.highlight });
     return true;
   }
 
@@ -541,15 +640,23 @@ export class Reader {
       styleButtons[index].setAttribute("aria-pressed", String(item.kind === style));
     }
     const palette = popup.createDiv("pmn-palette");
-    for (const color of colors) {
-      const label = tr("Apply ", "应用颜色 ") + color.label();
-      const swatch = iconButton(palette, "circle", label, () =>
-        this.finishSelection({ ...mark, kind: style, color: color.hex }, true),
-      );
-      swatch.addClass("pmn-swatch");
-      swatch.style.setProperty("--pmn-color", color.hex);
-    }
-    iconButton(popup, "pencil", tr("Add annotation", "添加批注"), () => this.finishSelection({ ...mark, kind: style }));
+    const styledMark = () => ({ ...mark, kind: style, ...this.markStyles[style] });
+    const paintPalette = () => {
+      palette.empty();
+      const remembered = styledMark().color;
+      const choices = colors.some(({ hex }) => hex === remembered) ? colors
+        : [{ hex: remembered, label: () => tr("Last used color", "上次使用的颜色") }, ...colors];
+      for (const color of choices) {
+        const swatch = iconButton(palette, "circle", tr("Apply ", "应用颜色 ") + color.label(), () =>
+          this.finishSelection({ ...styledMark(), color: color.hex }, true));
+        swatch.addClass("pmn-swatch");
+        swatch.style.setProperty("--pmn-color", color.hex);
+        swatch.setAttribute("aria-pressed", String(color.hex === remembered));
+      }
+    };
+    paintPalette();
+    for (const button of styleButtons) button.addEventListener("click", paintPalette);
+    iconButton(popup, "pencil", tr("Add annotation", "添加批注"), () => this.finishSelection(styledMark()));
     const citations = popup.createDiv("pmn-citations");
     for (const { format, icon, label } of citationFormats) {
       iconButton(citations, icon, label(), () => copyCitation(citations, mark, format, () => {
@@ -750,6 +857,7 @@ export class Reader {
     this.callbacks.create({
       pdf: this.filePath, kind: "rectangle", areas: [{ page: drag.page, rects: [rect] }],
       color: "#086ddd", border: "solid", quote: "", note: "",
+      ...this.markStyles.rectangle,
     });
   };
 

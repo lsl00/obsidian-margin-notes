@@ -23,10 +23,25 @@ export const citationFormats = [
 
 type Format = typeof citationFormats[number]["format"];
 type Target = { page: number; selection?: TextSelection; rects?: Rect[]; color?: string };
-type Link = { path: string; line: number; target: Target | string; quoted?: QuotedNote };
+type Link = { path: string; line: number; target: Target | string; quoted?: QuotedNote; excerpt?: string; managed?: boolean };
 export type ExternalNote = Mark & { id: string; file: TFile; sourceLine: number };
 export type DisplayNote = SavedMark | ExternalNote;
-export type Backlink = Target & { file: TFile; line: number; color: string; external?: ExternalNote };
+export type Backlink = Target & { file: TFile; line: number; color: string; external?: ExternalNote; markId?: string; excerpt?: string; managed?: boolean };
+
+export function sourcesForMark(mark: SavedMark, links: Backlink[]): Backlink[] {
+  const sources = new Map<string, Backlink>();
+  for (const link of links) {
+    if (link.managed || link.file === mark.file) continue;
+    if (link.markId === mark.id || (!link.markId && mark.areas.some((area) =>
+      area.page === link.page && (
+        (link.selection && area.selection?.every((part, index) => part === link.selection![index]))
+        || link.rects?.some((rect) => area.rects.some((candidate) =>
+          candidate.every((part, index) => Math.abs(part - rect[index]) < 0.01)))
+      ),
+    ))) sources.set(link.file.path + ":" + link.line, link);
+  }
+  return [...sources.values()].sort((a, b) => a.file.path.localeCompare(b.file.path) || a.line - b.line);
+}
 
 export function referencedNotes(backlinks: Backlink[]): ExternalNote[] {
   return [...new Set(backlinks.flatMap(({ external }) => external ? [external] : []))];
@@ -44,7 +59,11 @@ function parseReference(ref: ReferenceCache): Link | undefined {
   const line = ref.position.start.line;
   if (/^#\^anno-[\da-f-]+$/i.test(subpath)) return { path, line, target: subpath.slice(2) };
   if (!/\.pdf$/i.test(path)) return;
+  const target = pdfCitationTarget(subpath);
+  if (target) return { path, line, target };
+}
 
+export function pdfCitationTarget(subpath: string): Target | undefined {
   const params = new URLSearchParams(subpath.slice(1));
   const page = Number(params.get("page"));
   if (!Number.isSafeInteger(page) || page < 1) return;
@@ -52,8 +71,8 @@ function parseReference(ref: ReferenceCache): Link | undefined {
   const rect = numbers(params.get("rect"));
   const requestedColor = params.get("color")?.toLowerCase() ?? "";
   const color = namedColors.get(requestedColor) ?? (/^#[\da-f]{6}$/.test(requestedColor) ? requestedColor : undefined);
-  if (isTextSelection(selection)) return { path, line, target: { page, selection, color } };
-  if (isRect(rect)) return { path, line, target: { page, rects: [rect], color } };
+  if (isTextSelection(selection)) return { page, selection, color };
+  if (isRect(rect)) return { page, rects: [rect], color };
 }
 
 export class Backlinks {
@@ -73,12 +92,18 @@ export class Backlinks {
     const lines = external ? data.split(/\r?\n/) : undefined;
     const citations = parsed.filter(({ link }) => typeof link.target !== "string").map(({ ref }) => ref);
     for (const { ref, link } of parsed) {
+      link.managed = !external && cache?.frontmatter?.["pdf-margin-notes"] === 2;
       if (lines && typeof link.target !== "string") link.quoted = quotedNote(lines, ref, citations);
+      if (lines) {
+        link.excerpt = (link.quoted?.note || lines.slice(Math.max(0, link.line - 1), link.line + 2).join(" "))
+          .replace(/!?\[\[([^|\]]+)(?:\|([^\]]+))?\]\]/g, (_link, path: string, alias?: string) => alias ?? path.split("#")[0])
+          .replace(/\s+/g, " ").trim().slice(0, 220);
+      }
       links.push(link);
     }
     if (!links.length) return this.references.delete(file);
     this.references.set(file, links);
-    if (data === undefined && citations.length && cache?.frontmatter?.["pdf-margin-notes"] !== 2) {
+    if (data === undefined && cache?.frontmatter?.["pdf-margin-notes"] !== 2) {
       void this.app.vault.cachedRead(file).then((raw) => {
         if (this.references.get(file) === links && this.update(file, cache, raw)) this.changed();
       }).catch((error: unknown) => console.warn("PDF Margin Notes could not read a citation note", error));
@@ -95,12 +120,12 @@ export class Backlinks {
     const externalNotes = new Map<string, ExternalNote>();
     const byId = new Map(marks.map((mark) => [mark.id, mark]));
     for (const [file, links] of this.references) {
-      for (const { path, line, target, quoted } of links) {
+      for (const { path, line, target, quoted, excerpt, managed } of links) {
         const destination = this.app.metadataCache.getFirstLinkpathDest(path, file.path);
         if (typeof target === "string") {
           const mark = byId.get(target);
           if (mark && destination === mark.file) {
-            for (const { page, rects } of mark.areas) results.push({ file, line, page, rects, color: mark.color });
+            for (const { page, rects } of mark.areas) results.push({ file, line, page, rects, color: mark.color, markId: mark.id, excerpt, managed });
           }
         } else if (destination === pdf) {
           const color = target.color ?? colors[0].hex;
@@ -117,7 +142,7 @@ export class Backlinks {
             const key = JSON.stringify(area);
             if (!external.areas.some((existing) => JSON.stringify(existing) === key)) external.areas.push(area);
           }
-          results.push({ ...target, file, line, color, external });
+          results.push({ ...target, file, line, color, external, excerpt, managed });
         }
       }
     }
