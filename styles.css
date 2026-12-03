@@ -472,6 +472,7 @@ button.pmn-sidebar-quote {
 }
 .pmn-editor-header { justify-content: space-between; margin-bottom: 8px; }
 .pmn-editor .pmn-editor-controls { gap: 6px 10px; }
+.pmn-editor-controls label[hidden] { display: none; }
 .pmn-editor input[type="number"] { width: 64px; }
 .pmn-editor-palette { flex-wrap: wrap; }
 .pmn-editor .pmn-editor-buttons { padding-bottom: 0; }

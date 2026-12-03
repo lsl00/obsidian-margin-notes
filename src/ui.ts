@@ -1,7 +1,7 @@
 import { tr } from "./locale";
 import { App, Component, ItemView, MarkdownRenderer, Modal, Notice, Setting, WorkspaceLeaf } from "obsidian";
 import { citationMenu, colors, copyText, DisplayNote, ExternalNote } from "./citations";
-import { annotationLabel, isTextStyle, textStyles } from "./markup";
+import { annotationLabel, defaultStrikeoutWidth, isTextStyle, textStyles } from "./markup";
 import { blockLink, defaultBorderWidth, isBorderWidth, Mark, SavedMark } from "./notes";
 import { iconButton } from "./controls";
 
@@ -48,7 +48,6 @@ export class Editor {
     color.addEventListener("input", updateSwatches);
     updateSwatches();
     let border: HTMLSelectElement | undefined;
-    let width: HTMLInputElement | undefined;
     let style: HTMLSelectElement | undefined;
     if (mark.kind === "rectangle") {
       const label = controls.createEl("label", { text: tr("Border", "边框样式") });
@@ -56,16 +55,22 @@ export class Editor {
       border.createEl("option", { text: tr("Solid", "实线"), value: "solid" });
       border.createEl("option", { text: tr("Dashed", "虚线"), value: "dashed" });
       border.value = mark.border;
-      const widthLabel = controls.createEl("label", { text: tr("Width (pt)", "线宽（pt）") });
-      width = widthLabel.createEl("input", { attr: {
-        type: "number", required: "", min: "0.5", max: "12", step: "0.5", value: String(mark.borderWidth ?? defaultBorderWidth),
-      } });
     } else {
       const label = controls.createEl("label", { text: tr("Style", "标注样式") });
       style = label.createEl("select", { cls: "dropdown" });
       for (const item of textStyles) style.createEl("option", { text: item.label(), value: item.kind });
       style.value = mark.kind;
     }
+    const widthLabel = controls.createEl("label", { text: tr("Width (pt)", "线宽（pt）") });
+    const defaultWidth = mark.kind === "rectangle" ? defaultBorderWidth : defaultStrikeoutWidth;
+    const width = widthLabel.createEl("input", { attr: {
+      type: "number", required: "", min: "0.5", max: "12", step: "0.5", value: String(mark.borderWidth ?? defaultWidth),
+    } });
+    const updateWidthVisibility = () => {
+      widthLabel.hidden = mark.kind !== "rectangle" && style?.value !== "strikeout";
+    };
+    style?.addEventListener("change", updateWidthVisibility);
+    updateWidthVisibility();
 
     const bodyLabel = contentEl.createEl("label", { cls: "pmn-editor-note", text: tr("Note (optional)", "笔记（可留空）") });
     const note = bodyLabel.createEl("textarea", { attr: { rows: "5", placeholder: "Markdown" } });
@@ -99,7 +104,7 @@ export class Editor {
     const confirm = contentEl.createEl("p", { cls: "pmn-editor-confirm", text: tr("Delete this annotation?", "删除这条批注？") });
     confirm.hidden = true;
     const save = () => {
-      if (width && (!width.reportValidity() || !isBorderWidth(width.valueAsNumber))) {
+      if (!widthLabel.hidden && (!width.reportValidity() || !isBorderWidth(width.valueAsNumber))) {
         width.focus();
         return;
       }
@@ -109,7 +114,7 @@ export class Editor {
         note: note.value,
         color: color.value,
         border: border?.value === "dashed" ? "dashed" : "solid",
-        borderWidth: width?.valueAsNumber,
+        borderWidth: widthLabel.hidden ? undefined : width.valueAsNumber,
       }));
     };
     buttons.addButton((button) => button.setButtonText(tr("Cancel", "取消")).onClick(() => this.close()));

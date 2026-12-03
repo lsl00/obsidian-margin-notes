@@ -35,7 +35,7 @@ export async function annotatedPdf(bytes: ArrayBuffer, marks: Mark[]): Promise<U
       const rgb = color.map(number).join(" ");
       const rotation = page.getRotation().angle;
       const boxes = area.rects.map((rect) => {
-        const [x1, y1, x2, y2] = mark.kind === "rectangle" ? rect : textMarkBounds(rect, mark.kind, rotation);
+        const [x1, y1, x2, y2] = mark.kind === "rectangle" ? rect : textMarkBounds(rect, mark.kind, rotation, mark.borderWidth);
         return [x1 - left, y1 - bottom, x2 - x1, y2 - y1].map(number).join(" ") + " re";
       }).join("\n");
       const commands = square

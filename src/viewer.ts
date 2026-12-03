@@ -393,7 +393,7 @@ export class Reader {
             }
           } else {
             hits.push({ box, mark });
-            const bounds = textMarkBounds(rect, mark.kind, page.pdfPage?.rotate ?? 0);
+            const bounds = textMarkBounds(rect, mark.kind, page.pdfPage?.rotate ?? 0, mark.borderWidth);
             setBox(shape, displayBox(bounds, page, canvas, origin));
             if (mark.kind === "highlight") painted.add(rect.join(","));
           }
