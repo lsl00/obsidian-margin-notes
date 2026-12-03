@@ -237,7 +237,7 @@ export default class PdfMarginNotes extends Plugin {
     this.editor?.close();
     const doc = this.currentLeaf?.view.containerEl.doc ?? document;
     this.editor = new Editor(doc, mark, (updated) => this.save(updated, existing),
-      existing ? () => this.notes.delete(existing) : undefined);
+      existing ? () => this.notes.delete(existing) : undefined, this.preferences.markStyles);
     this.editor.open();
   }
 

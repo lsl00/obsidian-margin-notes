@@ -1,9 +1,10 @@
 import { tr } from "./locale";
 import { App, Component, ItemView, MarkdownRenderer, Modal, Notice, Setting, WorkspaceLeaf } from "obsidian";
 import { Backlink, citationMenu, colors, copyText, DisplayNote, ExternalNote, rectangleLinkButton, renderReferenceList } from "./citations";
-import { annotationLabel, defaultStrikeoutWidth, isTextStyle, textStyles } from "./markup";
+import { annotationLabel, defaultTextLineWidths, isTextStyle, textStyles } from "./markup";
 import { blockLink, defaultBorderWidth, isBorderWidth, Mark, SavedMark } from "./notes";
 import { iconButton } from "./controls";
+import type { MarkStyles } from "./settings";
 
 export const sidebarType = "pdf-margin-notes-sidebar";
 
@@ -15,6 +16,7 @@ export class Editor {
     private mark: Mark,
     private saveMark: (mark: Mark) => Promise<void>,
     private deleteMark?: () => Promise<void>,
+    private markStyles?: MarkStyles,
   ) {}
 
   open(): void {
@@ -64,15 +66,29 @@ export class Editor {
       style.value = mark.kind;
     }
     const widthLabel = controls.createEl("label", { text: tr("Width (pt)", "线宽（pt）") });
-    const defaultWidth = mark.kind === "rectangle" ? defaultBorderWidth : defaultStrikeoutWidth;
-    const width = widthLabel.createEl("input", { attr: {
-      type: "number", required: "", min: "0.5", max: "12", step: "0.5", value: String(mark.borderWidth ?? defaultWidth),
-    } });
-    const updateWidthVisibility = () => {
-      widthLabel.hidden = mark.kind !== "rectangle" && style?.value !== "strikeout";
+    const getKind = () => isTextStyle(style?.value) ? style.value : mark.kind;
+    const lineWidths = {
+      underline: String(this.markStyles?.underline?.borderWidth ?? defaultTextLineWidths.underline),
+      strikeout: String(this.markStyles?.strikeout?.borderWidth ?? defaultTextLineWidths.strikeout),
     };
-    style?.addEventListener("change", updateWidthVisibility);
-    updateWidthVisibility();
+    if (mark.kind === "underline" || mark.kind === "strikeout") {
+      lineWidths[mark.kind] = String(mark.borderWidth ?? defaultTextLineWidths[mark.kind]);
+    }
+    const width = widthLabel.createEl("input", { attr: {
+      type: "number", required: "", min: "0.5", max: "12", step: "0.5",
+      value: String(mark.borderWidth ?? defaultBorderWidth),
+    } });
+    const updateWidth = () => {
+      const kind = getKind();
+      widthLabel.hidden = kind === "highlight";
+      if (kind === "underline" || kind === "strikeout") width.value = lineWidths[kind];
+    };
+    style?.addEventListener("change", updateWidth);
+    width.addEventListener("input", () => {
+      const kind = getKind();
+      if (kind === "underline" || kind === "strikeout") lineWidths[kind] = width.value;
+    });
+    updateWidth();
 
     const bodyLabel = contentEl.createEl("label", { cls: "pmn-editor-note", text: tr("Note (optional)", "笔记（可留空）") });
     const note = bodyLabel.createEl("textarea", { attr: { rows: "5", placeholder: "Markdown" } });
@@ -112,7 +128,7 @@ export class Editor {
       }
       void commit(() => this.saveMark({
         ...mark,
-        kind: isTextStyle(style?.value) ? style.value : mark.kind,
+        kind: getKind(),
         note: note.value,
         color: color.value,
         border: border?.value === "dashed" ? "dashed" : "solid",

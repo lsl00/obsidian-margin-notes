@@ -18,7 +18,7 @@ export function readMarkStyles(value: unknown): MarkStyles {
     styles[kind] = {
       color: style.color,
       border: kind === "rectangle" && "border" in style && style.border === "dashed" ? "dashed" : "solid",
-      borderWidth: (kind === "rectangle" || kind === "strikeout") && "borderWidth" in style
+      borderWidth: kind !== "highlight" && "borderWidth" in style
         && isBorderWidth(style.borderWidth) ? style.borderWidth : undefined,
     };
   }
