@@ -3,6 +3,7 @@ import { FileView, Notice, Plugin, TFile, WorkspaceLeaf } from "obsidian";
 import { Backlink, Backlinks } from "./citations";
 import { annotatedPdf, downloadPdf } from "./export";
 import { Mark, Notes, SavedMark } from "./notes";
+import { installPdfLinkRouting } from "./pdf-links";
 import { annotationFolderPath, AnnotationSettings, defaultAnnotationFolder, Preferences } from "./settings";
 import { Editor, Sidebar, sidebarType } from "./ui";
 import { Reader } from "./viewer";
@@ -31,6 +32,7 @@ export default class PdfMarginNotes extends Plugin {
     this.backlinks = new Backlinks(this.app);
     this.registerView(sidebarType, (leaf) => new Sidebar(leaf, this.scheduleRefresh));
     const { vault, workspace } = this.app;
+    this.register(installPdfLinkRouting(this.app));
 
     this.registerEvent(vault.on("create", (file) => {
       if (file instanceof TFile && this.notes.managesPath(file.path)) void this.notes.read(file).catch(this.report);
