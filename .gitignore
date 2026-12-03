@@ -1,0 +1,12 @@
+# Dependencies and build output
+node_modules/
+/dist/
+*.tsbuildinfo
+
+# Local Obsidian settings and debug logs
+.obsidian/
+npm-debug.log*
+
+# Operating system files
+.DS_Store
+Thumbs.db
