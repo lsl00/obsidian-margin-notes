@@ -35,7 +35,7 @@ export function renderPageCards(layer: HTMLElement, notes: MarginAnchor[], optio
   if (!lanes.length) return;
 
   const pageWidth = layer.clientWidth;
-  for (const note of notes.sort((a, b) => a.anchor.top - b.anchor.top)) {
+  for (const note of [...notes].sort((a, b) => a.anchor.top - b.anchor.top)) {
     const center = Math.max(0, Math.min(1, (note.anchor.left + note.anchor.right) / (2 * pageWidth)));
     const cost = (lane: Lane) => Math.max(0, lane.next - note.anchor.top) + lane.items.length * 14
       + (lane.side === "left" ? center : 1 - center) * 96;

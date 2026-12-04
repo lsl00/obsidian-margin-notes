@@ -64,6 +64,15 @@ type Point = { x: number; y: number };
 type Box = { left: number; top: number; right: number; bottom: number };
 type Drag = { page: number; id: number; start: Point; end: Point; preview: HTMLElement };
 type PageHit = { box: Box; mark?: SavedMark; backlink?: Backlink };
+type PageOverlay = {
+  layer: HTMLElement;
+  component: Component;
+  hits: PageHit[];
+  layout: string;
+  viewport: Viewport;
+  text: Element | null | undefined;
+  textCount?: number;
+};
 type AnnotationJump = { area: Area; started: boolean; initialViewSettled?: boolean };
 
 function textItem(page: PageView, node: Node, offset: number): [number, number] | undefined {
@@ -173,11 +182,12 @@ export class Reader {
   private marginButton?: HTMLButtonElement;
   private externalNotesButton?: HTMLButtonElement;
   private showExternalNotes = false;
-  private layers = new Map<HTMLElement, HTMLElement>();
+  private overlays = new Map<HTMLElement, PageOverlay>();
+  private contentKey = "";
+  private contentVersion = 0;
   private filePath = "";
   private marks: SavedMark[] = [];
   private backlinks: Backlink[] = [];
-  private hits = new Map<HTMLElement, PageHit[]>();
   private popup?: HTMLElement;
   private press?: Point;
   private clickStart?: Point;
@@ -196,7 +206,6 @@ export class Reader {
   private divider?: HTMLElement;
   private resizingMargin?: { id: number; start: number; width: number; draft: number };
   private horizontalScroll = 0;
-  private marginRendering = new Component();
   private expandedMargin: { key?: string } = {};
   private expandedMarginSources = new Set<string>();
   private marginPointer?: number;
@@ -312,6 +321,12 @@ export class Reader {
     this.markStyles = markStyles ?? {};
     this.fitMarginWidth = fitMarginWidth;
     this.showExternalNotes = showExternalNotes;
+    const content = JSON.stringify([filePath, marks, backlinks, selectedId, showMargin, showExternalNotes],
+      (key, value) => key === "file" ? value.path : value);
+    if (content !== this.contentKey) {
+      this.contentKey = content;
+      this.contentVersion++;
+    }
     this.schedule();
   }
 
@@ -322,6 +337,7 @@ export class Reader {
   private bindViewer(viewer?: Viewer): void {
     if (this.viewer === viewer) return;
     if (this.viewer) {
+      for (const page of this.overlays.keys()) this.removeOverlay(page);
       this.clearMarginFit();
       this.viewer.container.removeAttribute("data-pmn-margin-side");
       this.resize.unobserve(this.viewer.container);
@@ -333,6 +349,14 @@ export class Reader {
       this.resize.observe(viewer.container);
       for (const name of this.events) viewer.eventBus.on(name, this.schedule);
     }
+  }
+
+  private removeOverlay(page: HTMLElement): void {
+    const overlay = this.overlays.get(page);
+    if (!overlay) return;
+    overlay.component.unload();
+    overlay.layer.remove();
+    this.overlays.delete(page);
   }
 
   private setupToolbar(): void {
@@ -466,11 +490,7 @@ export class Reader {
     this.setupToolbar();
     this.marginButton?.setAttribute("aria-pressed", String(this.showMargin));
     this.externalNotesButton?.setAttribute("aria-pressed", String(this.showExternalNotes));
-    this.marginRendering.unload();
-    this.marginRendering = new Component();
-    this.marginRendering.load();
-
-    const existing = new Set(this.layers.keys());
+    const existing = new Set(this.overlays.keys());
     const byPage = new Map<number, { marks: Array<{ mark: SavedMark; area: Area }>; backlinks: Backlink[] }>();
     const entriesFor = (page: number) => {
       let entries = byPage.get(page);
@@ -487,23 +507,34 @@ export class Reader {
     }
 
     for (const backlink of this.backlinks) entriesFor(backlink.page).backlinks.push(backlink);
-    this.hits.clear();
     const scrollerLeft = container.getBoundingClientRect().left + container.clientLeft;
     const scrollerRight = scrollerLeft + container.clientWidth;
     for (const [number, entries] of byPage) {
       const page = this.viewer.getPageView(number - 1);
-      const canvas = page?.div.querySelector(":scope > .canvasWrapper")?.getBoundingClientRect();
+      const canvas = page?.div.querySelector(".canvasWrapper")?.getBoundingClientRect();
       if (!page || !canvas?.width || !canvas.height) continue;
-      let layer = this.layers.get(page.div);
-      if (!layer?.isConnected) {
-        layer = page.div.createDiv("pmn-layer");
-        this.layers.set(page.div, layer);
-      }
       existing.delete(page.div);
-      layer.empty();
+      const previous = this.overlays.get(page.div);
+      const layer = previous?.layer.isConnected ? previous.layer : page.div.createDiv("pmn-layer");
       const origin = layer.getBoundingClientRect();
+      const room = { left: origin.left - scrollerLeft, right: scrollerRight - origin.right };
+      const textLayer = entries.backlinks.length ? page.div.querySelector(".textLayer") : null;
+      const text = textLayer?.firstElementChild;
+      const textCount = textLayer?.childElementCount;
+      const layout = [
+        this.contentVersion, canvas.width, canvas.height, canvas.left - origin.left, canvas.top - origin.top,
+        origin.width, origin.height, page.pdfPage?.rotate, side, marginWidth,
+        this.showMargin ? room.left : 0, this.showMargin ? room.right : 0,
+      ].join(",");
+      if (previous?.layer === layer && previous.layout === layout && previous.viewport === page.viewport
+        && previous.text === text && previous.textCount === textCount) continue;
+      previous?.component.unload();
+      layer.empty();
+      const component = new Component();
+      component.load();
       const cards: MarginAnchor[] = [];
       const hits: PageHit[] = [];
+      this.overlays.set(page.div, { layer, component, hits, layout, viewport: page.viewport, text, textCount });
       const painted = new Set<string>();
       const resolvedCitations = new Map<Backlink, Rect[]>();
       const resolveCitation = (link: Backlink) => {
@@ -566,11 +597,10 @@ export class Reader {
           painted.add(key);
         }
       }
-      this.hits.set(page.div, hits);
       if (this.showMargin && cards.length) {
         renderPageCards(layer, cards, {
-          app: this.app, component: this.marginRendering, page: number,
-          side, maxWidth: marginWidth, room: { left: origin.left - scrollerLeft, right: scrollerRight - origin.right },
+          app: this.app, component, page: number,
+          side, maxWidth: marginWidth, room,
           selectedId: this.selectedId, expanded: this.expandedMargin,
           expandedSources: this.expandedMarginSources, openReference: this.callbacks.openBacklink,
           edit: this.callbacks.edit, openList: this.callbacks.sidebar,
@@ -578,10 +608,7 @@ export class Reader {
       }
     }
 
-    for (const page of existing) {
-      this.layers.get(page)?.remove();
-      this.layers.delete(page);
-    }
+    for (const page of existing) this.removeOverlay(page);
     this.paintPreview();
     this.applyJump();
   };
@@ -598,13 +625,15 @@ export class Reader {
     const quote = selection.toString().trim();
     if (!quote) return;
 
-    const from = Number(start.parentElement?.dataset.pageNumber);
-    const to = Number(end.parentElement?.dataset.pageNumber);
+    const from = Number(start.closest<HTMLElement>(".page[data-page-number]")?.dataset.pageNumber);
+    const to = Number(end.closest<HTMLElement>(".page[data-page-number]")?.dataset.pageNumber);
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from
+      || (this.viewer.pdfDocument && to > this.viewer.pdfDocument.numPages)) return;
     const areas: Area[] = [];
     for (let page = from; page <= to; page++) {
       const view = this.viewer.getPageView(page - 1);
-      const canvas = view?.div.querySelector(":scope > .canvasWrapper")?.getBoundingClientRect();
-      const text = view?.div.querySelector(":scope > .textLayer");
+      const canvas = view?.div.querySelector(".canvasWrapper")?.getBoundingClientRect();
+      const text = view?.div.querySelector(".textLayer");
       if (!view || !canvas?.width || !canvas.height || !text) continue;
 
       const fragments = [...textRects(range, text, view, canvas)];
@@ -703,7 +732,7 @@ export class Reader {
     iconButton(popup, "pencil", tr("Add annotation", "添加批注"), () => this.finishSelection(styledMark()));
     const citations = popup.createDiv("pmn-citations");
     for (const { format, icon, label } of citationFormats) {
-      iconButton(citations, icon, label(), () => copyCitation(citations, mark, format, () => {
+      iconButton(citations, icon, label(), () => copyCitation(citations, styledMark(), format, () => {
         this.window.getSelection()?.removeAllRanges();
         this.hideSelection();
       }));
@@ -762,11 +791,12 @@ export class Reader {
   private hitsAt(element: Element | null, x: number, y: number): PageHit[] {
     const page = element?.closest<HTMLElement>(".page[data-page-number]");
     if (!page) return [];
-    const origin = this.layers.get(page)?.getBoundingClientRect();
-    if (!origin) return [];
+    const overlay = this.overlays.get(page);
+    if (!overlay) return [];
+    const origin = overlay.layer.getBoundingClientRect();
     const localX = x - origin.left;
     const localY = y - origin.top;
-    return (this.hits.get(page) ?? []).filter(({ box }) =>
+    return overlay.hits.filter(({ box }) =>
       localX >= box.left && localX <= box.right && localY >= box.top && localY <= box.bottom,
     );
   }
@@ -831,7 +861,7 @@ export class Reader {
       return;
     }
     const number = Number(page?.dataset.pageNumber);
-    if (!page || !page.querySelector(":scope > .canvasWrapper")) return;
+    if (!page || !page.querySelector(".canvasWrapper")) return;
     event.preventDefault();
     event.stopPropagation();
     this.root.setPointerCapture(event.pointerId);
@@ -862,7 +892,7 @@ export class Reader {
   private paintPreview(): void {
     if (!this.drag || !this.viewer) return;
     const page = this.viewer.getPageView(this.drag.page - 1);
-    const canvas = page?.div.querySelector(":scope > .canvasWrapper")?.getBoundingClientRect();
+    const canvas = page?.div.querySelector(".canvasWrapper")?.getBoundingClientRect();
     if (!page || !canvas?.width || !canvas.height) return;
     const origin = this.drag.preview.parentElement?.getBoundingClientRect();
     if (!origin) return;
@@ -898,7 +928,7 @@ export class Reader {
     event.stopPropagation();
     const box = this.dragBox({ x: event.clientX, y: event.clientY });
     const page = this.viewer.getPageView(drag.page - 1);
-    const canvas = page?.div.querySelector(":scope > .canvasWrapper")?.getBoundingClientRect();
+    const canvas = page?.div.querySelector(".canvasWrapper")?.getBoundingClientRect();
     const rect = page && canvas?.width && canvas.height ? onPage(box, canvas, page.viewport) : undefined;
     this.cancelDrawing();
     if (!rect || box.right - box.left < 5 || box.bottom - box.top < 5) return;
@@ -922,9 +952,10 @@ export class Reader {
   };
 
   jump(mark: DisplayNote): void {
-    if (mark.pdf !== this.filePath) return;
+    const area = mark.areas[0];
+    if (mark.pdf !== this.filePath || !area) return;
     this.jumpAfterLoad = undefined;
-    this.pendingJump = { area: mark.areas[0], started: false };
+    this.pendingJump = { area, started: false };
     this.schedule();
   }
 
@@ -978,7 +1009,7 @@ export class Reader {
 
   citationRects({ page, selection }: { page: number; selection?: TextSelection }): Rect[] {
     const view = this.viewer?.getPageView(page - 1);
-    const canvas = view?.div.querySelector(":scope > .canvasWrapper")?.getBoundingClientRect();
+    const canvas = view?.div.querySelector(".canvasWrapper")?.getBoundingClientRect();
     return view && canvas?.width && canvas.height && selection ? backlinkRects(view, canvas, selection) : [];
   }
 
@@ -1056,11 +1087,8 @@ export class Reader {
     this.root.removeEventListener("pointerleave", this.notePreview.leave);
     this.window.cancelAnimationFrame(this.hoverFrame);
     this.notePreview.clear();
-    this.marginRendering.unload();
     this.hideSelection();
     this.setDrawing(false);
     this.toolbar?.remove();
-    for (const layer of this.layers.values()) layer.remove();
-    this.layers.clear();
   }
 }

@@ -103,6 +103,8 @@ export function pdfCitationTarget(subpath: string): Target | undefined {
 
 export class Backlinks {
   private references = new Map<TFile, Link[]>();
+  private noteIds = new WeakMap<TFile, number>();
+  private nextNoteId = 0;
 
   constructor(private app: App, private changed: () => void) {}
 
@@ -159,7 +161,12 @@ export class Backlinks {
           const color = target.color ?? colors[0].hex;
           let external: ExternalNote | undefined;
           if (quoted) {
-            const id = "quote:" + file.path + ":" + quoted.start;
+            let noteId = this.noteIds.get(file);
+            if (noteId === undefined) {
+              noteId = ++this.nextNoteId;
+              this.noteIds.set(file, noteId);
+            }
+            const id = "quote:" + noteId + ":" + quoted.start;
             external = externalNotes.get(id);
             if (!external) {
               external = { id, file, sourceLine: quoted.start, pdf: pdf.path, kind: "highlight",

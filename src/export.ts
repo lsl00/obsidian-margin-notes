@@ -1,4 +1,3 @@
-import { tr } from "./locale";
 import { PDFDocument, PDFHexString, PDFName, PDFNumber } from "pdf-lib";
 import { defaultBorderWidth, Mark } from "./notes";
 import { quadPoints, textMarkBounds } from "./markup";
@@ -9,10 +8,12 @@ const subtypes: Record<Mark["kind"], string> = {
   rectangle: "Square", highlight: "Highlight", underline: "Underline", strikeout: "StrikeOut",
 };
 
-export async function annotatedPdf(bytes: ArrayBuffer, marks: Mark[]): Promise<Uint8Array<ArrayBuffer>> {
+export async function annotatedPdf(bytes: ArrayBuffer, marks: Mark[]): Promise<{ bytes?: Uint8Array<ArrayBuffer>; skipped: number }> {
   const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
   const pages = pdf.getPages();
   const { context } = pdf;
+  let skipped = 0;
+  let exported = 0;
   for (const mark of marks) {
     const square = mark.kind === "rectangle";
     const highlight = mark.kind === "highlight";
@@ -20,10 +21,18 @@ export async function annotatedPdf(bytes: ArrayBuffer, marks: Mark[]): Promise<U
     const color = [1, 3, 5].map((offset) => parseInt(mark.color.slice(offset, offset + 2), 16) / 255);
     for (const area of mark.areas) {
       const page = pages[area.page - 1];
-      if (!page) throw new Error(tr("An annotation refers to a page missing from this PDF.", "有一条标注指向此 PDF 中不存在的页码。"));
+      if (!page) {
+        skipped++;
+        continue;
+      }
+      const crop = page.getCropBox();
+      const rects = area.rects.filter(([left, bottom, right, top]) =>
+        left < crop.x + crop.width && right > crop.x && bottom < crop.y + crop.height && top > crop.y);
+      skipped += area.rects.length - rects.length;
+      if (!rects.length) continue;
 
-      let [left, bottom, right, top] = area.rects[0];
-      for (const [x1, y1, x2, y2] of area.rects) {
+      let [left, bottom, right, top] = rects[0];
+      for (const [x1, y1, x2, y2] of rects) {
         left = Math.min(left, x1);
         bottom = Math.min(bottom, y1);
         right = Math.max(right, x2);
@@ -34,7 +43,7 @@ export async function annotatedPdf(bytes: ArrayBuffer, marks: Mark[]): Promise<U
       const stroke = Math.min(mark.borderWidth ?? defaultBorderWidth, width / 3, height / 3);
       const rgb = color.map(number).join(" ");
       const rotation = page.getRotation().angle;
-      const boxes = area.rects.map((rect) => {
+      const boxes = rects.map((rect) => {
         const [x1, y1, x2, y2] = mark.kind === "rectangle" ? rect : textMarkBounds(rect, mark.kind, rotation, mark.borderWidth);
         return [x1 - left, y1 - bottom, x2 - x1, y2 - y1].map(number).join(" ") + " re";
       }).join("\n");
@@ -57,15 +66,16 @@ export async function annotatedPdf(bytes: ArrayBuffer, marks: Mark[]): Promise<U
       if (square) {
         annotation.set(PDFName.of("BS"), context.obj({ W: stroke, S: dashed ? "D" : "S", ...(dashed ? { D: [5, 3] } : {}) }));
       } else {
-        const quads = area.rects.flatMap((rect) => quadPoints(rect, rotation));
+        const quads = rects.flatMap((rect) => quadPoints(rect, rotation));
         annotation.set(PDFName.of("QuadPoints"), context.obj(quads));
         if (highlight) annotation.set(PDFName.of("CA"), context.obj(0.35));
       }
       if (mark.note) annotation.set(PDFName.of("Contents"), PDFHexString.fromText(mark.note));
       page.node.addAnnot(context.register(annotation));
+      exported++;
     }
   }
-  return new Uint8Array(await pdf.save());
+  return { bytes: exported ? new Uint8Array(await pdf.save()) : undefined, skipped };
 }
 
 export function downloadPdf(doc: Document, name: string, bytes: Uint8Array<ArrayBuffer>): void {

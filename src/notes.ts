@@ -39,7 +39,8 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 export function isRect(value: unknown): value is Rect {
   return Array.isArray(value) && value.length === 4 && value.every(Number.isFinite)
-    && value[0] < value[2] && value[1] < value[3];
+    && value[0] < value[2] && value[1] < value[3]
+    && Number.isFinite(value[2] - value[0]) && Number.isFinite(value[3] - value[1]);
 }
 
 export function isTextSelection(value: unknown): value is TextSelection {
@@ -92,9 +93,27 @@ function blocks(raw: string, header: Header): Block[] {
   const pattern = /^<!-- pmn:(anno-[\da-f-]+) (.+) -->\r?\n[^\r\n]*\r?\n\r?\n([\s\S]*?)\r?\n\r?\n<!-- \/pmn:\1 -->\r?$/gm;
   // Start at the end of frontmatter so user properties cannot be parsed as marks.
   pattern.lastIndex = header.length;
+  let previous = header.length;
+  let fence: string | undefined;
   for (const match of raw.matchAll(pattern)) {
+    // Only Markdown between records can contain top-level examples. The body
+    // of each accepted record remains an opaque payload, even with open fences.
+    for (const line of raw.slice(previous, match.index).split(/\r?\n/)) {
+      const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (!delimiter) continue;
+      if (fence) {
+        if (delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim()) fence = undefined;
+      } else {
+        fence = delimiter[1];
+      }
+    }
+    previous = match.index;
+    if (fence) continue;
     const mark = decodeMark(match[2], header.source, match[3]);
-    if (mark) result.push({ id: match[1], start: match.index, raw: match[0], mark });
+    if (mark) {
+      result.push({ id: match[1], start: match.index, raw: match[0], mark });
+      previous += match[0].length;
+    }
   }
   return result;
 }
@@ -176,8 +195,9 @@ export class Notes {
     for (const file of this.books.keys()) {
       if (!isNotePath(file.path, this.folder)) this.remove(file);
     }
-    this.ready = Promise.all(files.map((file) => this.read(file))).then(() => {});
-    return this.ready;
+    const reads = files.map((file) => this.read(file));
+    this.ready = Promise.allSettled(reads).then(() => {});
+    return Promise.all(reads).then(() => {});
   }
 
   forPdf(path: string): SavedMark[] {

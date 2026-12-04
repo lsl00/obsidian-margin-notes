@@ -24,6 +24,7 @@ export default class PdfMarginNotes extends Plugin {
 
   async onload(): Promise<void> {
     const previous = await this.loadData();
+    if (this.unloaded) return;
     this.preferences = {
       annotationFolder: annotationFolderPath(previous?.annotationFolder) ?? defaultAnnotationFolder,
       showMargin: previous?.showMargin !== false,
@@ -142,6 +143,7 @@ export default class PdfMarginNotes extends Plugin {
 
   private refresh = (): void => {
     this.refreshFrame = 0;
+    if (this.unloaded) return;
     const { workspace } = this.app;
     const leaves = new Set(workspace.getLeavesOfType("pdf").filter((leaf) => this.fileOf(leaf)));
     const documents = new Map<TFile, { marks: SavedMark[]; backlinks: Backlink[] }>();
@@ -197,7 +199,8 @@ export default class PdfMarginNotes extends Plugin {
     const reader = pdfLeaf && this.readers.get(pdfLeaf);
     const { marks, backlinks } = (file && documents.get(file)) || { marks: [], backlinks: [] };
     const citations = this.preferences.showExternalNotes ? referencedNotes(backlinks) : [];
-    const displayed = [...marks, ...citations].sort((a, b) => a.areas[0].page - b.areas[0].page);
+    const displayed = [...marks, ...citations].filter((mark) => mark.areas.length)
+      .sort((a, b) => a.areas[0].page - b.areas[0].page);
     for (const leaf of workspace.getLeavesOfType(sidebarType)) {
       if (!(leaf.view instanceof Sidebar)) continue;
       leaf.view.render({
@@ -322,7 +325,12 @@ export default class PdfMarginNotes extends Plugin {
     }
     const data = await this.app.vault.readBinary(file);
     if (file.stat.mtime !== modified) throw new Error(tr("The PDF changed during export. Try exporting again.", "导出期间 PDF 有变动，请重新导出。"));
-    const bytes = await annotatedPdf(data, marks);
-    if (!this.unloaded && !doc.win.closed) downloadPdf(doc, file.basename + ".annotated.pdf", bytes);
+    const { bytes, skipped } = await annotatedPdf(data, marks);
+    if (this.unloaded || doc.win.closed) return;
+    if (skipped) new Notice(tr(
+      skipped + " annotation locations were outside the PDF pages.",
+      "已跳过 " + skipped + " 处超出 PDF 页面范围的标注位置。",
+    ));
+    if (bytes) downloadPdf(doc, file.basename + ".annotated.pdf", bytes);
   }
 }
