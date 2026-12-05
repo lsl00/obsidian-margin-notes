@@ -1,6 +1,6 @@
 import { tr } from "./locale";
 import { FileView, Notice, Plugin, TFile, WorkspaceLeaf } from "obsidian";
-import { Backlink, Backlinks, DisplayNote, referencedNotes, sourcesForMark, type CitationSource } from "./citations";
+import { Backlink, Backlinks, DisplayNote, referencedNotes, type CitationSource } from "./citations";
 import { annotatedPdf, downloadPdf } from "./export";
 import { Mark, Notes, SavedMark } from "./notes";
 import { installPdfLinkRouting } from "./pdf-links";
@@ -49,6 +49,8 @@ export default class PdfMarginNotes extends Plugin {
 
     this.registerEvent(vault.on("create", (file) => {
       if (file instanceof TFile && this.notes.managesPath(file.path)) void this.notes.read(file).catch(this.report);
+      this.backlinks.invalidateDestinations();
+      this.scheduleRefresh();
     }));
     this.registerEvent(vault.on("modify", (file) => {
       if (file instanceof TFile && this.notes.managesPath(file.path)) void this.notes.read(file).catch(this.report);
@@ -60,9 +62,11 @@ export default class PdfMarginNotes extends Plugin {
       this.scheduleRefresh();
     }));
     this.registerEvent(vault.on("rename", (file, oldPath) => {
-      if (file instanceof TFile && (this.notes.managesPath(oldPath) || this.notes.managesPath(file.path))) {
-        void this.notes.read(file).catch(this.report);
+      if (file instanceof TFile) {
+        if (this.notes.managesPath(oldPath) || this.notes.managesPath(file.path)) void this.notes.read(file).catch(this.report);
+        if (file.extension !== "md") this.backlinks.remove(file);
       }
+      this.backlinks.invalidateDestinations();
       this.scheduleRefresh();
     }));
     const metadata = this.app.metadataCache;
@@ -207,7 +211,7 @@ export default class PdfMarginNotes extends Plugin {
         title: file?.basename ?? "",
         marks: displayed,
         selected: this.selected,
-        sources: (mark) => sourcesForMark(mark, backlinks, (link) => reader?.citationRects(link) ?? []),
+        sources: (mark) => reader?.sourcesFor(mark) ?? [],
         openReference: (reference) => void this.openBacklink(reference).catch(this.report),
         jump: (mark) => {
           const target = this.fileOf(this.currentLeaf)?.path === mark.pdf ? this.currentLeaf : pdfLeaf;

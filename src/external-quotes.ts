@@ -16,8 +16,18 @@ export function quoteReader(lines: string[], references: ReferenceCache[]): (lin
     links.push(ref);
     linksByLine.set(line, links);
   }
-  const stripLinks = (line: number) => (linksByLine.get(line) ?? [])
-    .reduce((text, link) => text.replace(link.original, ""), lines[line] ?? "");
+  for (const links of linksByLine.values()) {
+    links.sort((a, b) => b.position.start.col - a.position.start.col);
+  }
+  const stripLinks = (line: number) => {
+    let text = lines[line] ?? "";
+    for (const { original, position: { start, end } } of linksByLine.get(line) ?? []) {
+      if (start.line === end.line && text.slice(start.col, end.col) === original) {
+        text = text.slice(0, start.col) + text.slice(end.col);
+      }
+    }
+    return text;
+  };
   const results = new Map<number, QuotedNote | undefined>();
   return (line) => {
     if (!results.has(line)) results.set(line, quotedNote(lines, line, stripLinks));

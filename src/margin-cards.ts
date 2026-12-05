@@ -118,7 +118,6 @@ function renderLane(layer: HTMLElement, connectors: SVGSVGElement, lane: Lane, o
       void MarkdownRenderer.render(options.app, mark.note, rendered, mark.file.path, options.component)
         .catch(() => { rendered.textContent = mark.note; });
     }
-    if (external && mark.quote) body.createEl("blockquote", { cls: "pmn-margin-excerpt", text: mark.quote });
     return { card, body, expansion, mark, anchor, key };
   });
 

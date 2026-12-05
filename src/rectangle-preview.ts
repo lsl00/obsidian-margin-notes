@@ -85,6 +85,7 @@ export function installRectanglePreviews(plugin: Plugin, notes: Notes): void {
     let anchor: HTMLElement | undefined;
     let element: HTMLElement | undefined;
     let pending: AbortController | undefined;
+    let lastCrop: { file: TFile; key: string; canvas: HTMLCanvasElement } | undefined;
     let timer = 0;
     const clear = () => {
       win.clearTimeout(timer);
@@ -128,10 +129,16 @@ export function installRectanglePreviews(plugin: Plugin, notes: Notes): void {
         } });
         popup.hidden = true;
         element = popup;
-        const canvas = popup.createEl("canvas", { attr: { width: "0", height: "0" } });
-        void renderCrop(pdf, area.page, rect, canvas, (file) => app.vault.readBinary(file), controller.signal).then(() => {
+        const key = [pdf.stat.mtime, pdf.stat.size, area.page, ...rect, win.innerWidth, win.innerHeight, win.devicePixelRatio].join(",");
+        const cached = lastCrop?.file === pdf && lastCrop.key === key ? lastCrop.canvas : undefined;
+        const canvas = cached ?? popup.createEl("canvas", { attr: { width: "0", height: "0" } });
+        if (cached) popup.append(cached);
+        const drawing = cached ? Promise.resolve()
+          : renderCrop(pdf, area.page, rect, canvas, (file) => app.vault.readBinary(file), controller.signal);
+        void drawing.then(() => {
           if (controller.signal.aborted) return;
           if (!canvas.width || !link.isConnected) { clear(); return; }
+          lastCrop = { file: pdf, key, canvas };
           popup.hidden = false;
           const bounds = link.getBoundingClientRect();
           const top = bounds.bottom + 8 + popup.offsetHeight < win.innerHeight

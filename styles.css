@@ -220,7 +220,6 @@
   padding: 0;
   color: var(--text-muted);
 }
-.pmn-margin-excerpt { white-space: pre-wrap; color: var(--text-muted); }
 .pmn-margin-more {
   position: absolute;
   bottom: 0;

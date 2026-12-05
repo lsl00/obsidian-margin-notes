@@ -7,7 +7,7 @@
 1. 解压 `dist/pdf-margin-notes.zip`，把里面的 `pdf-margin-notes` 文件夹放到目标 vault 的 `.obsidian/plugins/`。
 2. 重载 Obsidian，在「设置 → 第三方插件」中启用 **PDF Margin Notes**。
 
-源码在 `src/`。在此项目目录执行 `npm ci` 和 `npm run build`，可安装文件会生成在 `dist/pdf-margin-notes/`。
+源码在 `src/`。在此项目目录执行 `npm ci` 和 `npm run build`，可安装文件会生成在 `dist/pdf-margin-notes/`。运行 `npm test` 可检查引用解析和索引。
 
 ## 使用
 
@@ -30,7 +30,7 @@
 
 在页边卡片或「PDF 笔记」侧栏展开「引用来源」，可查看引用这条批注的 Markdown 标题和附近文字。点击标题可跳到对应引用位置。批注块链接、与批注选区重叠的文本引用，以及指向同一矩形的坐标链接都会计入。已有引用的批注即使没写正文，也会显示页边卡片。
 
-点击页边笔记开关右侧的引号图标，或在插件设置中打开「显示 Markdown 引用笔记」，普通笔记中的 Quote、Callout 和 Quote in Callout 会出现在页边及批注列表中。卡片展示写在引文下方的正文及原引文，点击页边卡片上的 Markdown 文件名可回到对应引用。导出 PDF 时可以选择是否纳入这些外部笔记。没有关联引用正文的普通 PDF 链接仍作为反向高亮显示。
+点击页边笔记开关右侧的引号图标，或在插件设置中打开「显示 Markdown 引用笔记」，普通笔记中的 Quote、Callout 和 Quote in Callout 会出现在页边及批注列表中。页边卡片优先展示写在引文下方的正文，只有引文时展示引文本身。点击页边卡片上的 Markdown 文件名可回到对应引用。导出 PDF 时可以选择是否纳入这些外部笔记。没有关联引用正文的普通 PDF 链接仍作为反向高亮显示。
 
 PDF++ 直接写入 PDF 的批注由 Obsidian 的 PDF 阅读器显示。`#annotation=…` 链接和 PDF 内嵌批注没有自动导入到本插件的批注列表。
 

@@ -25,10 +25,17 @@ export const citationFormats = [
 type Format = typeof citationFormats[number]["format"];
 type Target = { page: number; selection?: TextSelection; rects?: Rect[]; color?: string };
 type Link = { path: string; line: number; target: Target | string; quoted?: QuotedNote; excerpt?: string; managed?: boolean };
+type SourceLink = { file: TFile; link: Link };
 export type ExternalNote = Mark & { id: string; file: TFile; sourceLine: number };
 export type DisplayNote = SavedMark | ExternalNote;
 export type CitationSource = { file: TFile; line: number; excerpt?: string };
-export type Backlink = Target & CitationSource & { color: string; external?: ExternalNote; markId?: string; managed?: boolean };
+export type Backlink = Target & CitationSource & {
+  color: string;
+  external?: ExternalNote;
+  markId?: string;
+  markPath?: string;
+  managed?: boolean;
+};
 
 export function externalSource({ file, sourceLine }: ExternalNote): CitationSource {
   return { file, line: sourceLine };
@@ -55,7 +62,7 @@ export function sourcesForMark(mark: SavedMark, links: Backlink[], resolveRects?
   const sources = new Map<string, Backlink>();
   for (const link of links) {
     if (link.managed || link.file === mark.file) continue;
-    const matches = link.markId ? link.markId === mark.id : mark.areas.some((area) => {
+    const matches = link.markId ? link.markId === mark.id && link.markPath === mark.file.path : mark.areas.some((area) => {
       if (area.page !== link.page) return false;
       if (mark.kind !== "rectangle" && link.selection) {
         if (area.selection) return textSelectionsOverlap(area.selection, link.selection);
@@ -103,6 +110,7 @@ export function pdfCitationTarget(subpath: string): Target | undefined {
 
 export class Backlinks {
   private references = new Map<TFile, Link[]>();
+  private destinations?: Map<TFile, SourceLink[]>;
   private noteIds = new WeakMap<TFile, number>();
   private nextNoteId = 0;
 
@@ -131,8 +139,13 @@ export class Backlinks {
       }
       links.push(link);
     }
-    if (!links.length) return this.references.delete(file);
+    if (!links.length) {
+      const removed = this.references.delete(file);
+      if (removed) this.invalidateDestinations();
+      return removed;
+    }
     this.references.set(file, links);
+    this.invalidateDestinations();
     if (data === undefined && !managed) {
       void this.app.vault.cachedRead(file).then((raw) => {
         if (this.references.get(file) === links && this.update(file, cache, raw)) this.changed();
@@ -143,45 +156,81 @@ export class Backlinks {
 
   remove(file: TFile): void {
     this.references.delete(file);
+    this.invalidateDestinations();
+  }
+
+  invalidateDestinations(): void {
+    this.destinations = undefined;
+  }
+
+  private byDestination(): Map<TFile, SourceLink[]> {
+    if (this.destinations) return this.destinations;
+    const index = new Map<TFile, SourceLink[]>();
+    for (const [file, links] of this.references) {
+      for (const link of links) {
+        const destination = this.app.metadataCache.getFirstLinkpathDest(link.path, file.path);
+        if (!destination) continue;
+        const entries = index.get(destination);
+        if (entries) entries.push({ file, link });
+        else index.set(destination, [{ file, link }]);
+      }
+    }
+    this.destinations = index;
+    return index;
   }
 
   forPdf(pdf: TFile, marks: SavedMark[]): Backlink[] {
     const results: Backlink[] = [];
-    const externalNotes = new Map<string, ExternalNote>();
-    const byId = new Map(marks.map((mark) => [mark.id, mark]));
-    for (const [file, links] of this.references) {
-      for (const { path, line, target, quoted, excerpt, managed } of links) {
-        const destination = this.app.metadataCache.getFirstLinkpathDest(path, file.path);
-        if (typeof target === "string") {
-          const mark = byId.get(target);
-          if (mark && destination === mark.file) {
-            for (const { page, rects } of mark.areas) results.push({ file, line, page, rects, color: mark.color, markId: mark.id, excerpt, managed });
-          }
-        } else if (destination === pdf) {
-          const color = target.color ?? colors[0].hex;
-          let external: ExternalNote | undefined;
-          if (quoted) {
-            let noteId = this.noteIds.get(file);
-            if (noteId === undefined) {
-              noteId = ++this.nextNoteId;
-              this.noteIds.set(file, noteId);
-            }
-            const id = "quote:" + noteId + ":" + quoted.start;
-            external = externalNotes.get(id);
-            if (!external) {
-              external = { id, file, sourceLine: quoted.start, pdf: pdf.path, kind: "highlight",
-                color, border: "solid", areas: [], note: quoted.note, quote: quoted.quote };
-              externalNotes.set(id, external);
-            }
-            const area = { page: target.page, rects: target.rects ?? [], selection: target.selection };
-            const key = JSON.stringify(area);
-            if (!external.areas.some((existing) => JSON.stringify(existing) === key)) external.areas.push(area);
-          }
-          results.push({ ...target, file, line, color, external, excerpt, managed });
+    const externalNotes = new Map<string, { note: ExternalNote; areas: Set<string> }>();
+    const destinations = this.byDestination();
+    for (const { file, link: { line, target, quoted, excerpt, managed } } of destinations.get(pdf) ?? []) {
+      if (typeof target === "string") continue;
+      const color = target.color ?? colors[0].hex;
+      let external: ExternalNote | undefined;
+      if (quoted) {
+        let noteId = this.noteIds.get(file);
+        if (noteId === undefined) {
+          noteId = ++this.nextNoteId;
+          this.noteIds.set(file, noteId);
+        }
+        const id = "quote:" + noteId + ":" + quoted.start;
+        let entry = externalNotes.get(id);
+        if (!entry) {
+          const note: ExternalNote = { id, file, sourceLine: quoted.start, pdf: pdf.path, kind: "highlight",
+            color, border: "solid", areas: [], note: quoted.note, quote: quoted.quote };
+          entry = { note, areas: new Set() };
+          externalNotes.set(id, entry);
+        }
+        external = entry.note;
+        const area: Area = { page: target.page, rects: target.rects ?? [], selection: target.selection };
+        const key = JSON.stringify(area);
+        if (!entry.areas.has(key)) {
+          entry.areas.add(key);
+          external.areas.push(area);
+        }
+      }
+      results.push({ ...target, file, line, color, external, excerpt, managed });
+    }
+    const marksByFile = new Map<TFile, Map<string, SavedMark>>();
+    for (const mark of marks) {
+      let byId = marksByFile.get(mark.file);
+      if (!byId) {
+        byId = new Map();
+        marksByFile.set(mark.file, byId);
+      }
+      if (!byId.has(mark.id)) byId.set(mark.id, mark);
+    }
+    for (const [destination, byId] of marksByFile) {
+      for (const { file, link: { line, target, excerpt, managed } } of destinations.get(destination) ?? []) {
+        if (typeof target !== "string") continue;
+        const mark = byId.get(target);
+        if (!mark) continue;
+        for (const { page, rects } of mark.areas) {
+          results.push({ file, line, page, rects, color: mark.color, markId: mark.id, markPath: destination.path, excerpt, managed });
         }
       }
     }
-    for (const note of externalNotes.values()) note.areas.sort((a, b) => a.page - b.page);
+    for (const { note } of externalNotes.values()) note.areas.sort((a, b) => a.page - b.page);
     return results;
   }
 }
