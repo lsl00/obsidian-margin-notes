@@ -1,57 +1,58 @@
 # PDF Margin Notes
 
-在 Obsidian 内置 PDF 阅读器里高亮文字，或在图片、表格和空白处画矩形。文字支持高亮、下划线和删除线，矩形边框支持实线和虚线，颜色都可调整，笔记可以留空。笔记既能显示在页面旁边，也能在右侧「PDF 笔记」面板里集中查看。
+[简体中文](README.zh-CN.md)
 
-## 安装与构建
+Annotate PDFs in Obsidian and read your notes beside the passage, table, or figure they refer to. Annotations live in a Markdown file in your vault, so you can edit them, link to them, and sync them with the rest of your notes.
 
-1. 解压 `dist/pdf-margin-notes.zip`，把里面的 `pdf-margin-notes` 文件夹放到目标 vault 的 `.obsidian/plugins/`。
-2. 重载 Obsidian，在「设置 → 第三方插件」中启用 **PDF Margin Notes**。
+## Screenshots
 
-源码在 `src/`。在此项目目录执行 `npm ci` 和 `npm run build`，可安装文件会生成在 `dist/pdf-margin-notes/`。运行 `npm test` 可检查引用解析和索引。
+**Read with annotations in view.** Margin cards connect to marked passages and figures. The PDF Notes sidebar collects them in a searchable list.
 
-## 使用
+![An annotated PDF with margin cards and a searchable PDF Notes sidebar in Obsidian](docs/screenshots/pdf-margin-notes.png)
 
-- 选中文字后会在光标下方出现横向菜单。先选高亮、下划线或删除线，再点色块直接保存。点铅笔可添加笔记、改样式或选自定义颜色。画矩形时，先点 PDF 工具栏的虚线方框图标，再在一页内拖动。按 Esc 退出框选。矩形可选预设或自定义颜色、实线或虚线，并设置 0.5–12 pt 的边框线宽。
-- 下划线默认粗细为 0.5 pt，删除线默认为 1 pt。打开标注编辑器可把线宽调整为 0.5–12 pt，阅读和导出 PDF 都会使用该设置。
-- 点击 PDF 工具栏的侧栏图标，打开「PDF 笔记」。可以按页码、笔记正文或摘录搜索。单击笔记正文或摘录即可定位到原文，直接点击 PDF 上的文字标注也可编辑。新建和编辑使用无背景遮罩的底部浮窗，按 Ctrl 或 Cmd + Enter 保存。
-- 页边笔记默认按标注位置和可用空间分配在 PDF 左右两侧。点击 PDF 工具栏矩形按钮右侧的双栏图标，或进入「设置 → PDF Margin Notes → 页边笔记布局」，可在「双侧」「仅左侧」「仅右侧」之间切换。单侧布局会让 PDF 贴向另一侧，把空白留给笔记，并保持当前缩放比例。空间仍不足时，可缩小 PDF 或打开「PDF 笔记」侧栏。
-- 单侧布局下，可在同一菜单开启「缩放 PDF 以容纳笔记」。拖动 PDF 与笔记之间的分隔线可调整栏宽，聚焦分隔线后也可用左右方向键调整。PDF 会随阅读窗格宽度重新缩放。关闭该选项会恢复之前的缩放。
-- 插件分别记住高亮、下划线、删除线和矩形上次保存的样式。创建同类标注时会沿用颜色，以及适用的线宽和边框样式。文字选区工具栏会标出记住的颜色。
-- 页边卡片用细线连到对应的标注。长笔记可点省略号展开；悬停在卡片或带笔记的标注上可预览正文，点击卡片可编辑。矩形工具右侧的按钮可切换页边卡片或导出 PDF。侧栏和页边卡片使用 Obsidian 的 Markdown 渲染，支持 `$…$` 行内公式和 `$$…$$` 独立公式。
-- PDF 工具栏的下载按钮会导出带原生高亮、下划线、删除线和矩形批注的 `*.annotated.pdf`。若有批注指向缺失的页面或完全位于页面之外，导出会跳过并提示。平时添加和编辑批注只写 Markdown，源 PDF 保持只读。
+**Annotate a text selection.** The floating toolbar gives quick access to markup styles, colors, and citation actions.
 
-## 引用与反向高亮
+![Floating PDF selection toolbar with markup styles, colors, note editing, and citation actions](docs/screenshots/selection-tools.png)
 
-选区悬浮栏有三个独立的复制按钮，对应 Quote、Callout 和 Quote in Callout。也可以从侧栏的批注菜单复制。将它们粘贴到普通 Markdown 笔记后，PDF 会自动高亮被引用的文字。点击高亮可跳到引用处。在桌面端从笔记点击引用里的 PDF 页码链接时，PDF 会在独立分栏打开；已有的 PDF 分栏会复用。如果同一位置还有自己的标注或被多条笔记引用，点击后可以选择编辑标注或打开指定来源。
+**Preview a cited figure.** Hover over a rectangle link in Markdown to see the marked area from the source PDF.
 
-已有的 PDF++ Markdown 引用会自动显示反向高亮，支持 `#page=…&selection=…` 和 `rect` 坐标链接，也支持指向插件批注块的双链。撤掉笔记里的链接后，对应的引用高亮随之消失。
+![A cropped diagram preview opened over a rectangle link in a Markdown note](docs/screenshots/rectangle-link-preview.png)
 
-在矩形编辑器、页边卡片或「PDF 笔记」侧栏点击「复制矩形坐标链接」，再粘贴到 Markdown 笔记。在阅读视图或实时预览中，将鼠标停在矩形坐标链接或矩形批注块链接上，可查看源 PDF 中框选的图表。预览按需裁切，不会向 vault 写入图片。
+## What you can do
 
-在页边卡片或「PDF 笔记」侧栏展开「引用来源」，可查看引用这条批注的 Markdown 标题和附近文字。点击标题可跳到对应引用位置。批注块链接、与批注选区重叠的文本引用，以及指向同一矩形的坐标链接都会计入。已有引用的批注即使没写正文，也会显示页边卡片。
+- **Mark up text and figures.** Select text to highlight, underline, or strike it through. Draw rectangles around diagrams and tables. Customize colors and line widths, and choose solid or dashed rectangle borders. Add a Markdown note or save the mark on its own.
+- **Keep notes in view.** Show cards on either or both sides of the PDF, with lines connecting them to their annotations. In a one-sided layout, enable **Fit PDF beside notes** and drag the divider to share space between the PDF and its notes. Search the **PDF Notes** sidebar and click a card to jump to its location.
+- **Connect PDFs to the rest of your vault.** Copy an annotation block link or share a passage in another note as a quote, callout, or quote inside a callout. The linked passage is highlighted in the PDF. Enable **Show notes from Markdown citations** to see the citing note’s commentary in the margin and sidebar.
+- **Preview and share.** Hover over a rectangle link in Markdown to see a crop of the source page. Export a separate PDF with native highlights, underlines, strikeouts, and rectangles. When external citation notes are enabled, you can choose whether to include them.
 
-点击页边笔记开关右侧的引号图标，或在插件设置中打开「显示 Markdown 引用笔记」，普通笔记中的 Quote、Callout 和 Quote in Callout 会出现在页边及批注列表中。页边卡片优先展示写在引文下方的正文，只有引文时展示引文本身。点击页边卡片上的 Markdown 文件名可回到对应引用。导出 PDF 时可以选择是否纳入这些外部笔记。没有关联引用正文的普通 PDF 链接仍作为反向高亮显示。
+## Quick start
 
-PDF++ 直接写入 PDF 的批注由 Obsidian 的 PDF 阅读器显示。`#annotation=…` 链接和 PDF 内嵌批注没有自动导入到本插件的批注列表。
+1. Open a PDF in Obsidian and select text. Use the floating toolbar to choose a markup style and color. Click the pencil to write a note.
+2. To mark a figure, click the dashed square in the PDF toolbar and drag a rectangle. Save the annotation, then use **Copy rectangle coordinate link** to reference the figure in Markdown.
+3. Use the page-margin layout button beside the rectangle tool to choose a layout. Open **PDF Notes** from the same toolbar for the searchable list.
 
-## 批注目录和双链
+### Preview a cited figure in Markdown
 
-批注默认保存在 **vault 根目录的 `PDF Annotations/`**。在「设置 → PDF Margin Notes → 批注目录」可填写 vault 内的相对路径，例如 `Reading/PDF Notes`。填写 `/` 可使用 vault 根目录。
+Hover over a rectangle coordinate link or a rectangle annotation block link in Reading view or Live Preview. The crop is rendered from the original PDF on demand.
 
-点击「应用并迁移」后，插件会移动目前管理的批注 Markdown，保留文件名和每条批注的块 ID。允许 Obsidian 更新内部链接，可让其他笔记中的双链跟随移动。若目标已有同名文件或同一 PDF 的批注，迁移会暂停，让你选择其他目标或先处理冲突。
+## Storage and syncing
 
-批注目录里的文件采用扁平结构。一份 PDF 第一次保存批注时创建一个 Markdown 文件，此后该 PDF 的高亮、矩形和笔记都写进同一文件。文件名带书名和根据 PDF 原始路径生成的短后缀，便于区分不同目录下的同名 PDF。
+PDF Margin Notes creates one `*.annotations.md` file per annotated PDF in `PDF Annotations/` by default. Each annotation has a stable block ID. The source PDF is left untouched when you annotate it. Use **Settings → PDF Margin Notes → Annotation folder** to choose a different directory and migrate existing annotation files.
 
-例如，`Books/Systems/Systems.Performance.2ed.pdf` 的批注文件是 `PDF Annotations/Systems.Performance.2ed--4d9356e8d6877066.annotations.md`。
+For Remotely Save over WebDAV, include the annotation folder in your sync configuration and keep the same edition of each PDF at the same vault-relative path on all devices. Concurrent edits to the same PDF’s annotation file follow your sync tool’s conflict handling.
 
-每条批注都有固定的 Obsidian 块 ID。点侧栏该条批注旁的链条图标可复制链接，把它贴进其他 Markdown 笔记即可建立双链。例如 `[[PDF Annotations/某本书--路径后缀.annotations#^anno-实际ID|这里的调度器批注]]`。链接打开的是 Markdown 里的批注块，块标题可跳到 PDF 对应页。PDF 上的精确定位入口在侧栏。
+Markdown links using PDF++-style `#page=…&selection=…` or `rect` coordinates can also produce reverse highlights. PDF-embedded annotations remain viewable through Obsidian’s PDF reader.
 
-批注正文是普通 Markdown，可以直接编辑。每条批注的页码、坐标、颜色和线型由插件写入相邻的 HTML 注释。通过 Obsidian 移动或重命名 PDF 时，启用「自动更新内部链接」，或在提示里同意更新。Obsidian 会更新来源和页码链接，批注文件名和块 ID 都保持稳定。删除最后一条批注后仍保留该文件。
+## Installation
 
-## Remotely Save 与 WebDAV
+Requires Obsidian **1.11.0** or later. Tested on desktop Obsidian **1.15.1**. Mobile devices have not been tested.
 
-各设备在相同的 vault 相对路径放置同版本 PDF，并启用本插件。Remotely Save 会按普通文件规则同步批注目录，请确认你的路径过滤规则包含该目录。迁移目录时，在一台设备上应用并完成 WebDAV 同步，再在其他设备同步并应用相同的目录设置。同步后，在阅读中的 PDF 会自动刷新标注。
+1. Download `pdf-margin-notes.zip` from the [project’s Releases page](https://github.com/lsl00/obsidian-margin-notes/releases).
+2. Extract the `pdf-margin-notes` folder into your vault’s `.obsidian/plugins/` directory.
+3. Reload Obsidian and enable **PDF Margin Notes** under **Settings → Community plugins**.
 
-同一 PDF 的批注现在共用一个文件。两台设备离线时各自修改同一 PDF 的批注，会触发 Remotely Save 对同一 Markdown 文件的冲突处理。不同 PDF 的批注写在各自的文件中。
+To build from source, run `npm ci` and `npm run build`. The installable files are written to `dist/pdf-margin-notes/`. Run `npm test` for the citation regression tests.
 
-桌面版 Obsidian 1.15.1 和 Remotely Save 0.5.25 用于验证。移动端实机兼容性尚未验证。
+## License
+
+Distributed under the [MIT License](LICENSE).

@@ -13,7 +13,7 @@ await build({
   minify: true,
   legalComments: "linked",
 });
-await Promise.all(["manifest.json", "styles.css"].map((name) => cp(name, `${out}/${name}`)));
+await Promise.all(["manifest.json", "styles.css", "LICENSE"].map((name) => cp(name, `${out}/${name}`)));
 
 const licenses = [
   "pdf-lib/LICENSE.md",
